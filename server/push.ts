@@ -1,5 +1,5 @@
 // server/push.ts — Web Push (VAPID) send helper, shared by API routes and cron jobs.
-import webpush from 'web-push';
+import * as webpush from 'web-push';
 import { logger } from './logger';
 
 let configured = false;

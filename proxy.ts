@@ -1,11 +1,11 @@
 // ============================================================
-// middleware.ts — Supabase Auth Guard (replaces AuthGuard,
+// proxy.ts — Supabase Auth Guard (replaces AuthGuard,
 // ApprovalGuard, AdminRoute, StudentRoute, OnboardingGuard)
 // ============================================================
 import { createServerClient } from '@supabase/ssr';
 import { NextResponse, type NextRequest } from 'next/server';
 
-export async function middleware(request: NextRequest) {
+export async function proxy(request: NextRequest) {
   // OAuth codes must be exchanged before the normal session guard redirects.
   if (request.nextUrl.searchParams.has('code') && ['/', '/login'].includes(request.nextUrl.pathname)) {
     const callback = request.nextUrl.clone();

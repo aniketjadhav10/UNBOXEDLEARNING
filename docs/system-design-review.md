@@ -11,7 +11,7 @@
                         ┌─────────────────────────────────────────┐
   Browser (client)      │  Next.js 15 App Router (Vercel)          │
   ─────────────────     │                                          │
-  29 pages: ALL 'use    │  middleware.ts  ← single auth gate       │
+  29 pages: ALL 'use    │  proxy.ts       ← single auth gate       │
   client' SPA shells    │   (cookie session, role/route lists)     │
    • Zustand stores     │                                          │
    • DataContext  ──────┼─► app/api/**/route.ts (Node runtime)     │
@@ -32,7 +32,7 @@
 ```
 
 ## What's genuinely strong
-- **Centralized auth/authz** in `middleware.ts` — one source of truth, backed by **hardened RLS**.
+- **Centralized auth/authz** in `proxy.ts` — one source of truth, backed by **hardened RLS**.
 - **Sophisticated, modern AI layer** — a shared tool registry feeding *both* the chat agent and an
   MCP server, an AI gateway (rate-limit + retry + cost logging), multi-agent generation, and
   embedding-based de-dup. Ahead of most apps.
@@ -44,7 +44,7 @@
 | Area | Issue | Consequence |
 |---|---|---|
 | Rendering | **29/29 pages are `'use client'`** + a global `DataContext` that eager-fetches *all* app data | No SSR; JS-heavy; waterfall fetch; poor first paint. App Router migration is cosmetic — still an SPA. |
-| Auth transport | **Two models** (cookie via middleware, Bearer via API) + two Supabase client modules | Fragile, undocumented, easy to misuse. |
+| Auth transport | **Two models** (cookie via proxy, Bearer via API) + two Supabase client modules | Fragile, undocumented, easy to misuse. |
 | Data access | Client queries Supabase directly everywhere; no server data layer; `as any` casts throughout | UI coupled to DB shape; no type safety; N+1 patterns. |
 | Offline/sync | IndexedDB cache exists but `sync/push` is a **no-op stub** | Incoherent offline story; silent data-loss risk. |
 | State | Zustand + several Contexts + global DataContext overlap | Duplicated concerns, re-render cost (worst of it memoized). |

@@ -4,7 +4,7 @@
 // Streamable-HTTP transport. Stateless: a fresh server+transport
 // per request (correct for serverless / Vercel).
 //
-// Auth: this route is public to middleware.ts (like /api/cron) and
+// Auth: this route is public to proxy.ts (like /api/cron) and
 // authenticates the caller here via their Supabase access token
 // (Authorization: Bearer <token>). Every tool then runs under that
 // user's RLS-enforced client — never the service-role client.

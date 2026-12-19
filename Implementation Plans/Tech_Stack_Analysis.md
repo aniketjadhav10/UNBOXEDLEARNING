@@ -217,7 +217,7 @@ Next.js Architecture:
 │   ├── api/               (API Routes — replace all Vercel Functions)
 │   ├── actions/           (Server Actions — form submissions without API endpoints)
 │   └── (auth)/            (Auth pages)
-└── Supabase (database only — auth middleware moves into Next.js middleware.ts)
+└── Supabase (database only — auth proxy runs in Next.js proxy.ts)
 ```
 
 **Benefits:**

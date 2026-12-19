@@ -28,10 +28,10 @@ Path alias: **`@/*` → repo root** (e.g. `@/server/logger`, `@/lib/supabase/ser
 - **`lib/`** — Next.js helpers: `supabase/{client,server}.ts`, `api-utils/{http,supabase}.ts`.
 - **`src/`** — UI + legacy SPA code mid-migration: `components/`, `views/` (legacy admin/onboarding views), `store/` (Zustand), `services/`, `offline/`, `hooks/`, `types/`, `lib/email-templates/`.
 - **`supabase/`** — `schema.sql` plus incremental `*.sql` migrations/RPCs (apply in Supabase SQL editor).
-- **`middleware.ts`** — the single source of truth for auth/route protection (see below).
+- **`proxy.ts`** — the single source of truth for auth/route protection (see below).
 - `automation/`, `dist/`, `output/`, `.next/`, `*.log`, `test-*.ts/js` — scratch/build/legacy; do not treat as source.
 
-When adding a feature, put UI in `src/components`, server logic in `server/`, expose it through an `app/api/**/route.ts`, and gate access in `middleware.ts`.
+When adding a feature, put UI in `src/components`, server logic in `server/`, expose it through an `app/api/**/route.ts`, and gate access in `proxy.ts`.
 
 ## Commands
 
@@ -39,7 +39,7 @@ When adding a feature, put UI in `src/components`, server logic in `server/`, ex
 npm run dev        # Next dev server (turbopack)
 npm run build      # production build
 npm start          # run production build
-npm run lint       # next lint (ESLint flat config)
+npm run lint       # ESLint flat config
 npm run typecheck  # tsc --noEmit
 npm test           # vitest run (CI mode)
 npm run test:watch # vitest watch
@@ -70,9 +70,9 @@ Before finishing a change, run `npm run typecheck` and `npm run lint`; run `npm 
 
 ## Security Rules
 
-- **Auth & authorization are centralized in `middleware.ts`.** It refreshes the Supabase session and enforces: unauthenticated → `/login`; unapproved → `/pending-approval`; approved-but-not-onboarded → `/onboarding`; admin-only vs student-only route lists; super-admin routes. Update the path lists there when adding gated routes — do not scatter ad-hoc auth checks.
+- **Auth & authorization are centralized in `proxy.ts`.** It refreshes the Supabase session and enforces: unauthenticated → `/login`; unapproved → `/pending-approval`; approved-but-not-onboarded → `/onboarding`; admin-only vs student-only route lists; super-admin routes. Update the path lists there when adding gated routes — do not scatter ad-hoc auth checks.
 - Every API route must independently verify the user (`supabase.auth.getUser()`) — never trust the client for identity or role.
-- **Cron routes** (`app/api/cron/*`) are public to the middleware and secured by an `Authorization: Bearer ${CRON_SECRET}` header check inside the handler. Preserve that guard.
+- **Cron routes** (`app/api/cron/*`) are public to the proxy and secured by an `Authorization: Bearer ${CRON_SECRET}` header check inside the handler. Preserve that guard.
 - **Secrets are server-only.** Only `NEXT_PUBLIC_*` vars reach the browser. `GEMINI_API_KEY`, `SUPABASE_SERVICE_ROLE_KEY`, `CRON_SECRET`, `SMTP_*` must never be imported into client code or `NEXT_PUBLIC_`-prefixed.
 - Never log secrets, tokens, or full request bodies.
 - ⚠️ **`.env.example`, `.env`, and `.env.local` currently contain real-looking credentials** (Supabase keys, SMTP app password, `CRON_SECRET`, Gemini key). `.env*` is gitignored, but `.env.example` should hold **placeholders only** — treat the committed secrets as compromised and rotate them; do not add real secrets to any tracked file.

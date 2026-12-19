@@ -1,27 +1,7 @@
 import type { Metadata, Viewport } from 'next';
-import { Inter, Baloo_2, Mulish } from 'next/font/google';
 import NextTopLoader from 'nextjs-toploader';
 import { Providers } from './providers';
 import '@/src/styles.css';
-
-const inter = Inter({
-  subsets: ['latin'],
-  variable: '--font-inter',
-  display: 'swap',
-});
-
-const baloo = Baloo_2({
-  subsets: ['latin'],
-  variable: '--font-baloo',
-  weight: ['500', '600', '700', '800'],
-  display: 'swap',
-});
-
-const mulish = Mulish({
-  subsets: ['latin'],
-  variable: '--font-mulish',
-  display: 'swap',
-});
 
 export const metadata: Metadata = {
   title: 'UnBoxed Learning — Homeschool Management',
@@ -56,7 +36,7 @@ export default function RootLayout({
   children: React.ReactNode;
 }) {
   return (
-    <html lang="en" className={`${inter.variable} ${baloo.variable} ${mulish.variable}`} suppressHydrationWarning>
+    <html lang="en" suppressHydrationWarning>
       <body suppressHydrationWarning>
         <NextTopLoader color="#8b5cf6" showSpinner={false} height={3} shadow="0 0 10px #8b5cf6,0 0 5px #8b5cf6" />
         <Providers>{children}</Providers>
