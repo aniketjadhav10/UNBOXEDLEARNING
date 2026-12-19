@@ -65,7 +65,8 @@ export function TaskScheduleModal({ isOpen, onClose, taskId, childId, onSaved }:
     try {
       await updateTaskProgress({
         task_id: taskId,
-        learning_stage: learningStage,
+        child_id: childId,
+                learning_stage: learningStage,
         target_count: targetCount,
         repeat_interval: repeatInterval,
         interest_level: interestLevel,

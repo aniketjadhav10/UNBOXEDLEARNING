@@ -3,7 +3,7 @@
 // Updated for Next.js: uses usePathname/useRouter instead of react-router-dom
 // ============================================================
 'use client';
-import { useState, type ReactNode } from 'react';
+import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { usePathname } from 'next/navigation';
 import { Navbar } from '../components/Navbar';
 import { Sidebar } from '../components/Sidebar';
@@ -46,9 +46,15 @@ function usePageTitle(): string {
 export function MainLayout({ children }: { children?: ReactNode }) {
   const [sidebarOpen, setSidebarOpen] = useState(false);
   const pageTitle = usePageTitle();
+  const pathname = usePathname();
+  const contentRef = useRef<HTMLElement>(null);
+  useEffect(() => {
+    setSidebarOpen(false);
+    contentRef.current?.scrollTo({ top: 0 });
+  }, [pathname]);
 
   return (
-    <div className="flex h-screen overflow-hidden bg-[#f5f3ff]">
+    <div className="flex h-dvh overflow-hidden bg-[#f5f3ff]">
       {/* ── Sidebar ─────────────────────────────────────────── */}
       <Sidebar
         isOpen={sidebarOpen}
@@ -66,6 +72,7 @@ export function MainLayout({ children }: { children?: ReactNode }) {
         {/* Scrollable content area with page transitions */}
         <main
           id="main-content"
+          ref={contentRef}
           className="flex-1 overflow-y-auto p-3 pb-24 sm:p-4 sm:pb-24 lg:p-6"
         >
           <PageTransition>{children}</PageTransition>

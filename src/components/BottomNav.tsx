@@ -8,7 +8,7 @@ const BOTTOM_NAV_ITEMS = [
   { label: 'Today', path: '/', icon: Home },
   { label: 'Week', path: '/planner', icon: CalendarCheck },
   { label: 'Curriculum', path: '/subjects', icon: BookOpen },
-  { label: 'Progress', path: '/progress', icon: TrendingUp },
+  { label: 'Progress', path: '/reports', icon: TrendingUp },
   { label: 'More', path: '/settings', icon: MoreHorizontal },
 ];
 

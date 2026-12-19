@@ -15,7 +15,7 @@ async function drainMutationQueue(toast: ReturnType<typeof useToast>) {
   let synced = 0;
   for (const item of queue) {
     try {
-      await markPracticedToday(item.taskId, item.updates);
+      await markPracticedToday(item.taskId, item.updates, item.childId);
       await removeQueuedMutation(item.id);
       synced += 1;
     } catch {

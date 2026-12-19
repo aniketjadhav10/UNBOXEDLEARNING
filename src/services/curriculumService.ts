@@ -334,6 +334,17 @@ export async function enrollInTopic(
     );
   if (error) throw error;
 
+  const { data: topic, error: topicLookupError } = await supabase
+    .from('topics')
+    .select('subject_id')
+    .eq('id', topicId)
+    .single()
+  if (topicLookupError || !topic) throw topicLookupError ?? new Error('Topic not found')
+
+  const { error: subjectError } = await supabase
+    .from('child_subjects')
+    .upsert({ child_id: childId, subject_id: topic.subject_id, is_active: true }, { onConflict: 'child_id,subject_id' })
+  if (subjectError) throw subjectError
   // Enroll in all tasks for this topic
   const { data: tasks } = await supabase
     .from('tasks')
@@ -361,6 +372,60 @@ export async function enrollInTopic(
   }
 }
 
+/** Assign one library task while preserving the subject/topic hierarchy. */
+export async function assignTaskFromLibrary(childId: string, taskId: string): Promise<void> {
+  const { data: task, error: taskError } = await supabase
+    .from('tasks')
+    .select('id, topic_id, topics(subject_id)')
+    .eq('id', taskId)
+    .single()
+  if (taskError || !task) throw taskError ?? new Error('Task not found')
+
+  const topic = Array.isArray((task as any).topics) ? (task as any).topics[0] : (task as any).topics
+  const subjectId = topic?.subject_id
+  if (!subjectId) throw new Error('Task is missing its subject')
+
+  const { error: subjectError } = await supabase
+    .from('child_subjects')
+    .upsert({ child_id: childId, subject_id: subjectId, is_active: true }, { onConflict: 'child_id,subject_id' })
+  if (subjectError) throw subjectError
+
+  const { error: topicError } = await supabase
+    .from('child_topics')
+    .upsert(
+      { child_id: childId, topic_id: task.topic_id, enrollment_source: 'manual' as EnrollmentSource, is_active: true },
+      { onConflict: 'child_id,topic_id' }
+    )
+  if (topicError) throw topicError
+
+  await ensureTaskProgress(childId, taskId)
+}
+
+/** Create task progress only when the task has not already been assigned. */
+async function ensureTaskProgress(childId: string, taskId: string): Promise<void> {
+  const { data: existing, error: lookupError } = await supabase
+    .from('task_progress')
+    .select('id')
+    .eq('child_id', childId)
+    .eq('task_id', taskId)
+    .maybeSingle()
+  if (lookupError) throw lookupError
+  if (existing) return
+
+  const { error } = await supabase
+    .from('task_progress')
+    .insert({
+      child_id: childId,
+      task_id: taskId,
+      learning_stage: 'Not_Started',
+      learned_count: 0,
+      target_count: 5,
+      repeat_interval: 1,
+      is_active: true,
+      is_scheduled_this_week: false,
+    })
+  if (error) throw error
+}
 /** Unenroll a child from a single topic (deletes the row). */
 export async function unenrollFromTopic(childId: string, topicId: string): Promise<void> {
   const { error } = await supabase

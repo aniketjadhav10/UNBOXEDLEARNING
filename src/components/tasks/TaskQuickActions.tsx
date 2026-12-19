@@ -1,7 +1,7 @@
 // ============================================================
 // TaskQuickActions — bottom action bar for a task card
 // ============================================================
-import { Archive, Calendar, ChevronDown, Plus, RotateCcw } from 'lucide-react';
+import { ChevronDown, Plus, RotateCcw } from 'lucide-react';
 import type { LearningStage, TaskWithProgress } from '../../types/taskTypes';
 import { LEARNING_STAGES } from './LearningStageBadge';
 import { useEffect, useRef, useState } from 'react';
@@ -11,24 +11,24 @@ interface TaskQuickActionsProps {
   task: TaskWithProgress;
   onMarkPracticed: (task: TaskWithProgress) => void;
   onUpdateStage: (task: TaskWithProgress, stage: LearningStage) => void;
-  onArchive: (taskId: string) => void;
-  onUnarchive?: (taskId: string) => void;
-  onToggleSchedule?: (task: TaskWithProgress) => void;
-  onExpandDetails: () => void;
 }
 
 export function TaskQuickActions({
   task,
   onMarkPracticed,
   onUpdateStage,
-  onArchive,
-  onUnarchive,
-  onToggleSchedule,
-  onExpandDetails,
 }: TaskQuickActionsProps) {
   const [stageMenuOpen, setStageMenuOpen] = useState(false);
+  const [saving, setSaving] = useState(false);
+  const savingRef = useRef(false);
+  async function save(action: () => void) {
+    if (savingRef.current) return;
+    savingRef.current = true;
+    setSaving(true);
+    try { await action(); }
+    finally { savingRef.current = false; setSaving(false); }
+  }
   const [stageMenuPos, setStageMenuPos] = useState<{ top: number; left: number } | null>(null);
-  const [archiveModalOpen, setArchiveModalOpen] = useState(false);
   const stageButtonRef = useRef<HTMLButtonElement>(null);
   const isNotStarted = task.progress?.learning_stage === 'Not_Started';
   const isConfident = task.progress?.learning_stage === 'Confident';
@@ -38,12 +38,9 @@ export function TaskQuickActions({
     task.progress?.learning_stage === 'Not_Started' ? s === 'Introduced' || s === 'Not_Started' : true,
   );
 
-  // Rough on-screen size estimate (before the menu itself has rendered) used
-  // to keep it fully inside the viewport — critical on mobile, where a
-  // single unclamped measurement can otherwise place the menu off-screen.
   const MENU_WIDTH = 180;
   const ROW_HEIGHT = 36;
-  const MENU_CHROME = 18; // container's own vertical padding + border
+  const MENU_CHROME = 18;
   const VIEWPORT_MARGIN = 8;
 
   function openStageMenu() {
@@ -53,14 +50,11 @@ export function TaskQuickActions({
       return;
     }
 
-    // visualViewport reflects what's actually visible on mobile (accounts
-    // for the browser chrome/keyboard); innerWidth/Height is the fallback.
     const vw = window.visualViewport?.width ?? window.innerWidth;
     const vh = window.visualViewport?.height ?? window.innerHeight;
     const estimatedHeight = visibleStages.length * ROW_HEIGHT + MENU_CHROME;
 
     const left = Math.min(Math.max(rect.left, VIEWPORT_MARGIN), vw - MENU_WIDTH - VIEWPORT_MARGIN);
-
     const spaceBelow = vh - rect.bottom;
     const openAbove = spaceBelow < estimatedHeight + VIEWPORT_MARGIN && rect.top > estimatedHeight;
     const top = Math.max(VIEWPORT_MARGIN, openAbove ? rect.top - estimatedHeight - 4 : rect.bottom + 4);
@@ -69,8 +63,6 @@ export function TaskQuickActions({
     setStageMenuOpen(true);
   }
 
-  // Close the menu on scroll (its position is computed once on open, not
-  // re-tracked, so scrolling would otherwise leave it floating off the button).
   useEffect(() => {
     if (!stageMenuOpen) return;
     const close = () => setStageMenuOpen(false);
@@ -83,23 +75,22 @@ export function TaskQuickActions({
   }, [stageMenuOpen]);
 
   return (
-    <div className="relative mt-2 flex items-center gap-1.5 border-t border-gray-100 pt-2 overflow-x-auto pb-1 hide-scrollbar sm:flex-wrap sm:overflow-visible sm:pb-0">
-      {/* Mark Practiced */}
+    <div className="relative mt-2 flex flex-wrap items-center gap-2 border-t border-gray-100 pt-2 [&_button]:min-h-11">
       <button
         id={`practice-${task.id}`}
-        onClick={() => onMarkPracticed(task)}
-        disabled={isNotStarted || isFullyMastered || task.isPracticedToday}
-        className="inline-flex flex-shrink-0 whitespace-nowrap min-h-9 items-center justify-center gap-1.5 rounded-xl bg-violet-600 px-3 text-xs font-bold text-white transition-all duration-200 hover:bg-violet-700 hover:shadow-sm active:scale-95 disabled:bg-gray-200 disabled:text-gray-400"
+        onClick={() => save(() => onMarkPracticed(task))}
+        disabled={saving || isNotStarted || isFullyMastered || task.isPracticedToday}
+        className="inline-flex flex-shrink-0 whitespace-nowrap min-h-9 items-center justify-center gap-1.5 rounded-xl bg-white px-3 text-xs font-bold text-violet-600 shadow-sm ring-1 ring-violet-100 transition-all duration-200 hover:text-violet-800 active:scale-95 disabled:bg-gray-100 disabled:text-gray-400 disabled:ring-gray-100"
       >
         <Plus size={12} />
         {task.isPracticedToday ? 'Practiced Today' : 'Practiced'}
       </button>
 
-      {/* Stage dropdown */}
       {!isFullyMastered && (
         <div className="relative">
           <button
             ref={stageButtonRef}
+            disabled={saving}
             onClick={() => (stageMenuOpen ? setStageMenuOpen(false) : openStageMenu())}
             className="inline-flex flex-shrink-0 whitespace-nowrap min-h-9 items-center justify-center gap-1.5 rounded-xl bg-white px-3 text-xs font-bold text-gray-600 shadow-sm ring-1 ring-gray-100 transition-all duration-200 hover:bg-gray-50"
           >
@@ -108,7 +99,6 @@ export function TaskQuickActions({
             <ChevronDown size={11} className={`transition-transform ${stageMenuOpen ? 'rotate-180' : ''}`} />
           </button>
 
-          {/* Portaled to <body> so the card's overflow-hidden can't clip it. */}
           {stageMenuOpen && stageMenuPos && createPortal(
             <>
               <div
@@ -124,7 +114,7 @@ export function TaskQuickActions({
                   <button
                     key={s}
                     onClick={() => {
-                      onUpdateStage(task, s);
+                      void save(() => onUpdateStage(task, s));
                       setStageMenuOpen(false);
                     }}
                     className={[
@@ -139,63 +129,6 @@ export function TaskQuickActions({
             </>,
             document.body
           )}
-        </div>
-      )}
-
-      {/* Archive / Unarchive */}
-      {task.is_active === false ? (
-        <button
-          onClick={() => onUnarchive?.(task.id)}
-          className="inline-flex flex-shrink-0 min-h-9 w-9 items-center justify-center rounded-xl bg-white text-gray-400 shadow-sm ring-1 ring-gray-100 transition-colors hover:bg-green-50 hover:text-green-600"
-          title="Restore task"
-        >
-          <RotateCcw size={13} />
-        </button>
-      ) : (
-        <button
-          onClick={() => setArchiveModalOpen(true)}
-          className="inline-flex flex-shrink-0 min-h-9 w-9 items-center justify-center rounded-xl bg-white text-gray-400 shadow-sm ring-1 ring-gray-100 transition-colors hover:bg-red-50 hover:text-red-500"
-          title="Archive task"
-        >
-          <Archive size={13} />
-        </button>
-      )}
-
-      {/* Expand details */}
-      <button
-        onClick={onExpandDetails}
-        className="inline-flex flex-shrink-0 whitespace-nowrap min-h-9 items-center justify-center gap-1 rounded-xl bg-white px-3 text-xs font-bold text-violet-600 shadow-sm ring-1 ring-violet-100 transition-colors hover:text-violet-800 sm:ml-auto"
-      >
-        Details
-        <ChevronDown size={12} />
-      </button>
-
-      {/* Archive Confirmation Modal */}
-      {archiveModalOpen && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center px-4 bg-black/40 backdrop-blur-sm animate-fade-in">
-          <div className="bg-white rounded-2xl shadow-xl p-6 max-w-sm w-full">
-            <h3 className="text-lg font-bold text-gray-900 mb-2">Archive Task?</h3>
-            <p className="text-sm text-gray-500 mb-6 leading-relaxed">
-              Are you sure you want to archive <strong>{task.name}</strong>? You can restore it later if needed.
-            </p>
-            <div className="flex gap-3 justify-end">
-              <button
-                onClick={() => setArchiveModalOpen(false)}
-                className="px-4 py-2 text-sm font-semibold text-gray-600 hover:bg-gray-100 rounded-xl transition-colors"
-              >
-                Cancel
-              </button>
-              <button
-                onClick={() => {
-                  onArchive(task.id);
-                  setArchiveModalOpen(false);
-                }}
-                className="px-4 py-2 text-sm font-semibold text-white bg-red-600 hover:bg-red-700 rounded-xl transition-colors shadow-sm"
-              >
-                Archive
-              </button>
-            </div>
-          </div>
         </div>
       )}
     </div>

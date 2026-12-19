@@ -1,7 +1,20 @@
 // src/pwa/registerServiceWorker.ts — registers the service worker and reports
 // back an already-waiting worker (an update ready to activate).
 export function registerServiceWorker(onUpdateWaiting: (reg: ServiceWorkerRegistration) => void) {
-  if (!('serviceWorker' in navigator) || process.env.NODE_ENV !== 'production') return;
+  if (!('serviceWorker' in navigator)) return;
+  if (process.env.NODE_ENV !== 'production') {
+    // A worker installed by a previous production run also controls localhost.
+    void navigator.serviceWorker.getRegistrations().then(async (registrations) => {
+      for (const registration of registrations) {
+        const worker = registration.active ?? registration.waiting;
+        if (worker && new URL(worker.scriptURL).pathname === '/sw.js') await registration.unregister();
+      }
+      for (const key of await caches.keys()) {
+        if (key.startsWith('unboxed-')) await caches.delete(key);
+      }
+    }).catch(console.warn);
+    return;
+  }
 
   const doRegister = async () => {
     try {

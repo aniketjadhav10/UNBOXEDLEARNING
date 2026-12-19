@@ -3,16 +3,21 @@
 // Reads scheduled_sessions (scheduleService) and lets a parent
 // mark each session completed / skipped.
 // ============================================================
-import { ArrowRight, BookOpen, CalendarClock, CalendarDays, Check, Loader2, Sparkles, X } from 'lucide-react';
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { ArrowRight, BookOpen, CalendarClock, CalendarDays, Check, ChevronLeft, ChevronRight, Loader2, Sparkles, X } from 'lucide-react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useRouter } from 'next/navigation';
 import { useData } from '../../context/DataContext';
 import { useSettingsStore } from '../../store/useSettingsStore';
 import { useDocumentTitle } from '../../hooks/useDocumentTitle';
 import { useToast } from '../../store/useToastStore';
-import { fetchSessions, updateSessionStatus, type ScheduledSessionView } from '../../services/scheduleService';
-import { ScheduledTaskCard } from '../../components/tasks/ScheduledTaskCard';
+import { fetchSessions, type ScheduledSessionView } from '../../services/scheduleService';
+import { TaskCard } from '../../components/tasks/TaskCard';
+import { useTaskManagement } from '../../hooks/useTaskManagement';
+import { useDailyTaskActions } from '../../hooks/useDailyTaskActions';
+import { fetchActivitiesByTask } from '../../services/curriculumService';
+import type { TaskWithProgress } from '../../types/taskTypes';
 import type { SessionStatus } from '../../types/database';
+import { localDate } from '../../utils/date';
 
 function mondayOf(d: Date): Date {
   const date = new Date(d);
@@ -21,7 +26,7 @@ function mondayOf(d: Date): Date {
   date.setHours(0, 0, 0, 0);
   return date;
 }
-const iso = (d: Date) => d.toISOString().split('T')[0];
+const iso = localDate;
 const addDays = (d: Date, n: number) => { const x = new Date(d); x.setDate(x.getDate() + n); return x; };
 
 interface PreviewItem { name: string; kind: string; day_offset?: number; rationale?: string; }
@@ -31,7 +36,7 @@ export function PlannerPage() {
   useDocumentTitle('Week Plan');
   const { kids, rawSubjects, rawTopics, rawTasks, taskProgress } = useData();
   const { selectedChildId } = useSettingsStore();
-  const childId = selectedChildId || kids?.[0]?.id || '';
+  const childId = kids.find((kid) => kid.id === selectedChildId)?.id || kids[0]?.id || '';
   const toast = useToast();
   const router = useRouter();
 
@@ -41,24 +46,39 @@ export function PlannerPage() {
   const [generating, setGenerating] = useState(false);
   const [previewing, setPreviewing] = useState(false);
   const [preview, setPreview] = useState<PreviewResult[] | null>(null);
+  const [activitiesMap, setActivitiesMap] = useState<Record<string, any[]>>({});
 
-  const weekStart = useMemo(() => mondayOf(new Date()), []);
-  const days = useMemo(() => Array.from({ length: 5 }, (_, i) => addDays(weekStart, i)), [weekStart]);
+  const [weekStart, setWeekStart] = useState(() => mondayOf(new Date()));
+  const loadVersion = useRef(0);
+  const days = useMemo(() => Array.from({ length: 7 }, (_, i) => addDays(weekStart, i)), [weekStart]);
 
   const load = useCallback(async () => {
-    if (!childId) { setLoading(false); return; }
+    const version = ++loadVersion.current;
+    if (!childId) { setSessions([]); setLoading(false); return; }
     setLoading(true); setError(null);
     try {
       const range = { from: iso(weekStart), to: iso(addDays(weekStart, 6)) };
-      setSessions(await fetchSessions(childId, range));
+      const nextSessions = await fetchSessions(childId, range);
+      if (version === loadVersion.current) setSessions(nextSessions);
     } catch (e) {
-      setError(e instanceof Error ? e.message : 'Failed to load plan');
+      if (version === loadVersion.current) setError(e instanceof Error ? e.message : 'Failed to load plan');
     } finally {
-      setLoading(false);
+      if (version === loadVersion.current) setLoading(false);
     }
   }, [childId, weekStart]);
 
   useEffect(() => { load(); }, [load]);
+
+  const { tasks: managedTasks, handleMarkPracticed, handleUpdateStage, handleUpdateInterest, handleToggleSchedule, handleStartTask } = useTaskManagement(childId, 'all');
+  const { changeSessionStatus, moveSession, pendingIds } = useDailyTaskActions(sessions, setSessions, load);
+
+  useEffect(() => {
+    const taskIds = sessions.map((session) => session.task_id).filter((id): id is string => Boolean(id));
+    if (taskIds.length === 0) { setActivitiesMap({}); return; }
+    Promise.all(taskIds.map(async (taskId) => [taskId, await fetchActivitiesByTask(taskId)] as const))
+      .then((entries) => setActivitiesMap(Object.fromEntries(entries)))
+      .catch(() => setActivitiesMap({}));
+  }, [sessions]);
 
   async function handlePreview() {
     setPreviewing(true);
@@ -79,6 +99,7 @@ export function PlannerPage() {
   }
 
   async function handleGenerate() {
+    setWeekStart(mondayOf(new Date()));
     setGenerating(true);
     try {
       const res = await fetch('/api/planner/generate', { method: 'POST' });
@@ -94,14 +115,17 @@ export function PlannerPage() {
     }
   }
 
-  async function setStatus(id: string, status: SessionStatus) {
-    setSessions((prev) => prev.map((s) => (s.id === id ? { ...s, status } : s)));
-    try { await updateSessionStatus(id, status); } catch { load(); }
+  async function handleDailyStatus(session: ScheduledSessionView, task: TaskWithProgress | undefined, status: SessionStatus) {
+    await changeSessionStatus(session.id, status,
+      status === 'in_progress' && task?.progress?.learning_stage === 'Not_Started'
+        ? () => handleStartTask(task) : undefined);
   }
 
   const byDate = useMemo(() => {
+    const order: Record<SessionStatus, number> = { planned: 0, in_progress: 1, completed: 2, skipped: 3 };
     const m: Record<string, ScheduledSessionView[]> = {};
     sessions.forEach((s) => { (m[s.scheduled_date] ??= []).push(s); });
+    Object.values(m).forEach((items) => items.sort((a, b) => order[a.status] - order[b.status]));
     return m;
   }, [sessions]);
 
@@ -135,8 +159,13 @@ export function PlannerPage() {
           <CalendarDays className="text-accent-pink" size={22} />
           <div>
             <h2 className="font-display text-xl font-bold text-gray-900">Week Plan</h2>
-            <p className="text-sm text-gray-400">Week of {iso(weekStart)}</p>
+            <p className="text-xs text-gray-500">Week of {iso(weekStart)}</p>
           </div>
+        </div>
+        <div className="flex items-center gap-1">
+          <button aria-label="Previous week" title="Previous week" onClick={() => setWeekStart(addDays(weekStart, -7))} className="flex min-h-11 min-w-11 items-center justify-center rounded-lg bg-white text-gray-600"><ChevronLeft size={18} /></button>
+          <button onClick={() => setWeekStart(mondayOf(new Date()))} className="min-h-11 rounded-lg px-3 text-xs font-semibold text-gray-700">This week</button>
+          <button aria-label="Next week" title="Next week" onClick={() => setWeekStart(addDays(weekStart, 7))} className="flex min-h-11 min-w-11 items-center justify-center rounded-lg bg-white text-gray-600"><ChevronRight size={18} /></button>
         </div>
         <div className="grid w-full grid-cols-2 gap-2 sm:w-auto sm:flex sm:items-center">
           <button
@@ -233,39 +262,57 @@ export function PlannerPage() {
         </div>
       )}
 
-      {days.map((day) => {
-        const key = iso(day);
-        const items = byDate[key] ?? [];
-        if (items.length === 0) return null;
-        return (
-          <div key={key}>
-            <h3 className="font-display text-xs font-bold uppercase tracking-wider text-gray-400 mb-2">
-              {day.toLocaleDateString(undefined, { weekday: 'long', day: 'numeric', month: 'short' })}
-            </h3>
-            <div className="space-y-2">
-              {items.map((s) => {
-                const task = s.task_id ? taskById.get(s.task_id) : undefined;
-                const topic = task ? topicById.get(task.topic_id) : undefined;
-                const subject = topic ? subjectById.get(topic.subject_id) : undefined;
-                const progress = task ? progressByTaskId.get(task.id) : undefined;
-                return (
-                  <ScheduledTaskCard
-                    key={s.id}
-                    session={s}
-                    task={task}
-                    topic={topic}
-                    subject={subject}
-                    progress={progress}
-                    onComplete={(id) => setStatus(id, 'completed')}
-                    onSkip={(id) => setStatus(id, 'skipped')}
-                    onReset={(id) => setStatus(id, 'planned')}
-                  />
-                );
-              })}
-            </div>
-          </div>
-        );
-      })}
+      <div className="grid grid-cols-1 gap-5 xl:grid-cols-2">
+        {days.map((day) => {
+          const key = iso(day);
+          const items = byDate[key] ?? [];
+          if (items.length === 0) return null;
+          return (
+            <section key={key} className="min-w-0">
+              <div className="mb-2 flex items-center justify-between gap-2">
+                <h3 className="font-display text-xs font-bold uppercase tracking-wider text-gray-400">
+                  {day.toLocaleDateString(undefined, { weekday: 'long', day: 'numeric', month: 'short' })}
+                </h3>
+                <span className="rounded-full bg-white px-2 py-0.5 text-[10px] font-black text-gray-400 shadow-sm ring-1 ring-gray-100">
+                  {items.length}
+                </span>
+              </div>
+              <div className="grid grid-cols-1 gap-3">
+                {items.map((s) => {
+                  const managedTask = s.task_id ? managedTasks.find((item) => item.id === s.task_id) : undefined;
+                  const rawTask = s.task_id ? taskById.get(s.task_id) : undefined;
+                  const topic = rawTask ? topicById.get(rawTask.topic_id) : undefined;
+                  const subject = topic ? subjectById.get(topic.subject_id) : undefined;
+                  return (
+                    <TaskCard
+                      key={s.id}
+                      task={managedTask ?? ({ id: s.task_id ?? s.id, name: s.label, topic_id: rawTask?.topic_id ?? '', description: null, difficulty_level: null, age_group: null, source_type: 'manual', order_index: 0, is_active: true, task_type: 'lesson' } as TaskWithProgress)}
+                      subjectName={subject?.name}
+                      topicName={topic?.title}
+                      sessionStatus={s.status}
+                      sessionPending={pendingIds.has(s.id)}
+                      scheduledDate={s.scheduled_date}
+                      onReschedule={(date) => moveSession(s.id, date)}
+                      onSessionStatusChange={(status) => handleDailyStatus(s, managedTask, status)}
+                      onMarkPracticed={handleMarkPracticed}
+                      onUpdateStage={handleUpdateStage}
+                      onUpdateInterest={handleUpdateInterest}
+                      activityCount={activitiesMap[s.task_id ?? '']?.length ?? 0}
+                      expandableContent={managedTask && (
+                        <div className="space-y-1.5">
+                          {activitiesMap[managedTask.id]?.length ? activitiesMap[managedTask.id].slice(0, 5).map((activity) => (
+                            <div key={activity.id} className="rounded-md bg-white/70 px-2 py-1 text-[11px] font-medium text-gray-600">{activity.name}</div>
+                          )) : <p className="text-[11px] text-gray-400">No activities yet.</p>}
+                        </div>
+                      )}
+                    />
+                  );
+                })}
+              </div>
+            </section>
+          );
+        })}
+      </div>
     </div>
   );
 }

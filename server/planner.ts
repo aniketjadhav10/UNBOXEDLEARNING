@@ -69,7 +69,7 @@ export async function selectSkillsForChild(
 /**
  * Build (and persist) a child's weekly plan. Idempotent by default: if a plan
  * for (child, week) already exists it is left untouched. Pass `replace: true`
- * (the admin button) to rebuild it — the old plan's sessions cascade-delete.
+ * (the admin button) to replace untouched sessions while retaining history.
  *
  * By default (`useAi: true`), an LLM ranks and arranges the same candidate
  * pool `selectSkillsForChild()` would gather (see plannerAgent.ts) — it only
@@ -89,17 +89,16 @@ export async function generateWeeklyPlan(
   nowIso: string,
   opts?: { replace?: boolean; useAi?: boolean; dryRun?: boolean },
 ): Promise<{ items: PlanItem[]; created: boolean; generationMethod?: 'rules' | 'ai' }> {
-  const { data: existing } = await supabase
+  const { data: existing, error: existingError } = await supabase
     .from('lesson_plans')
     .select('id')
     .eq('child_id', child.id)
     .eq('week_start_date', weekStart)
     .limit(1);
 
+  if (existingError) throw new Error(existingError.message);
   if (existing && existing.length > 0 && !opts?.dryRun) {
     if (!opts?.replace) return { items: [], created: false };
-    // Rebuild: remove the current week's plan (sessions cascade on plan delete).
-    await supabase.from('lesson_plans').delete().eq('child_id', child.id).eq('week_start_date', weekStart);
   }
 
   let items: PlanItem[] = [];
@@ -125,7 +124,17 @@ export async function generateWeeklyPlan(
     return { items, created: false, generationMethod };
   }
 
-  const { data: plan, error: planErr } = await supabase
+  let plan = existing?.[0];
+  let oldPlannedIds: string[] = [];
+  if (plan) {
+    const { data: previous, error } = await supabase.from('scheduled_sessions')
+      .select('id, skill_id, status').eq('plan_id', plan.id).eq('child_id', child.id);
+    if (error) throw new Error(error.message);
+    const retained = new Set((previous ?? []).filter((session) => session.status !== 'planned').map((session) => session.skill_id));
+    items = items.filter((item) => !retained.has(item.skill_id));
+    oldPlannedIds = (previous ?? []).filter((session) => session.status === 'planned').map((session) => session.id);
+  } else {
+  const { data: createdPlan, error: planErr } = await supabase
     .from('lesson_plans')
     .insert({
       child_id: child.id,
@@ -137,7 +146,9 @@ export async function generateWeeklyPlan(
     })
     .select('id')
     .single();
-  if (planErr || !plan) return { items: [], created: false };
+  if (planErr || !createdPlan) throw new Error(planErr?.message ?? 'Could not create the weekly plan.');
+  plan = createdPlan;
+  }
 
   const sessions = items.map((it, i) => ({
     plan_id: plan.id,
@@ -149,7 +160,17 @@ export async function generateWeeklyPlan(
     rationale: it.rationale ?? null,
     created_by: child.user_id,
   }));
-  await supabase.from('scheduled_sessions').insert(sessions);
+  // Keep all started/completed/skipped sessions. Only replace untouched plans,
+  // and do not remove the old schedule unless saving the replacement succeeds.
+  if (sessions.length) {
+    const { error } = await supabase.from('scheduled_sessions').insert(sessions);
+    if (error) throw new Error(error.message);
+  }
+  if (oldPlannedIds.length) {
+    const { error } = await supabase.from('scheduled_sessions').delete()
+      .in('id', oldPlannedIds).eq('child_id', child.id).eq('status', 'planned');
+    if (error) throw new Error(error.message);
+  }
 
   return { items, created: true, generationMethod };
 }

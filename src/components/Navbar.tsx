@@ -17,7 +17,7 @@ export function Navbar({ onMenuToggle, pageTitle = 'Dashboard' }: NavbarProps) {
       <div className="flex items-center justify-between h-16 px-4 lg:px-6">
 
         {/* ── Left: Hamburger + Title ──────────────────────── */}
-        <div className="flex items-center gap-3">
+        <div className="flex min-w-0 items-center gap-2">
           {/* Hamburger — visible on mobile only */}
           <button
             id="sidebar-toggle"
@@ -29,8 +29,8 @@ export function Navbar({ onMenuToggle, pageTitle = 'Dashboard' }: NavbarProps) {
           </button>
 
           {/* Page title */}
-          <div>
-            <h1 className="text-base font-bold text-gray-900 leading-tight">{pageTitle}</h1>
+          <div className="min-w-0">
+            <h1 className="truncate text-base font-bold text-gray-900 leading-tight">{pageTitle}</h1>
             <p className="text-xs text-gray-400 hidden sm:block">
               {isAdmin ? 'Admin Panel' : 'My Learning Space'}
             </p>
@@ -38,7 +38,7 @@ export function Navbar({ onMenuToggle, pageTitle = 'Dashboard' }: NavbarProps) {
         </div>
 
         {/* ── Right: Search + Notifications + Avatar ──────── */}
-        <div className="flex items-center gap-2">
+        <div className="flex shrink-0 items-center gap-1 sm:gap-2">
           {/* Search button (decorative for now) */}
           <button
             id="search-btn"

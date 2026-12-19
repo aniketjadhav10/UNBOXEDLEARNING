@@ -63,7 +63,7 @@ export function TasksListPage() {
     toasts, addToast, load,
     handleMarkPracticed, handleUpdateStage,
     handleUpdateInterest, handleUpdateProgress, handleArchive,
-    handleUnarchive, handleToggleSchedule,
+    handleUnarchive, handleToggleSchedule, handleStartTask,
   } = useTaskManagement(childId, 'all');
 
   useDocumentTitle(topic ? `${topic.title} · Tasks` : 'Tasks');
@@ -99,7 +99,7 @@ export function TasksListPage() {
 
   async function handleCreateTask(data: any) {
     if (isAdmin && !resolvedChildId) {
-      addToast('error', 'Please select a child before adding a task.');
+      addToast('error', 'Complete parent setup before adding a task.');
       return;
     }
 
@@ -124,6 +124,14 @@ export function TasksListPage() {
     }
   }
 
+  async function handleStartAndOpen(task: TaskWithProgress) {
+    try {
+      await handleStartTask(task);
+      router.push(`/tasks/${task.id}/activities`);
+    } catch {
+      // The task hook already rolls back and shows the failure toast.
+    }
+  }
   // Only show tasks for the current topic
   const topicTasks = filtered.filter(t => t.topic_id === topicId);
   const subjectName = topic ? subjects.find(s => s.id === topic.subject_id)?.name : undefined;
@@ -212,6 +220,8 @@ export function TasksListPage() {
                   onUpdateStage={handleUpdateStage}
                   onUpdateInterest={handleUpdateInterest}
                   onToggleSchedule={handleToggleSchedule}
+                  onStart={handleStartAndOpen}
+                  onOpenActivities={(t) => router.push(`/tasks/${t.id}/activities`)}
                   onArchive={handleArchive}
                   onUnarchive={handleUnarchive}
                   onOpenDetails={(t) => setDrawerTask(t)}

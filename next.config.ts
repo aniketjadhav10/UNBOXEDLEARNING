@@ -1,12 +1,9 @@
 import type { NextConfig } from 'next';
 
 const nextConfig: NextConfig = {
+  // Production builds must not overwrite the running dev server's chunks.
+  distDir: process.env.NODE_ENV === 'development' ? '.next-dev' : '.next',
   // TypeScript build errors now block the build (the type gate is re-enabled).
-  // ESLint stays out of the build gate for now — the codebase intentionally uses
-  // `as any` for Supabase joins; lint runs in CI as non-blocking instead.
-  eslint: {
-    ignoreDuringBuilds: true,
-  },
   typescript: {
     ignoreBuildErrors: false,
   },

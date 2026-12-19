@@ -2,19 +2,26 @@
 // taskService — Supabase queries for task + task_progress
 // ============================================================
 import { supabase } from './supabase';
-import { computeConsistencyScore } from '../utils/date';
-import { cachedQuery, delByPrefix } from './cacheService';
+import { computeConsistencyScore, localDate } from '../utils/date';
+import { cachedQuery, delByPrefix, delCache } from './cacheService';
+import { fetchTaskObservations } from './taskObservationService';
 import type { TablesUpdate } from '../types/database.types';
 import type {
   SupabaseTask,
   SupabaseTaskProgress,
+  TaskObservation,
   TaskWithProgress,
   UpdateProgressPayload,
   DashboardSummary,
 } from '../types/taskTypes';
 
+export async function invalidateLearningData(): Promise<void> {
+  await delByPrefix('tasks:');
+  await delCache('all_app_data');
+  if (typeof window !== 'undefined') window.dispatchEvent(new Event('unboxed:learning-updated'));
+}
 // ── Date helpers ─────────────────────────────────────────────
-const today = () => new Date().toISOString().split('T')[0];
+const today = () => localDate();
 
 function isOverdue(nextDueAt: string | null | undefined): boolean {
   if (!nextDueAt) return false;
@@ -23,12 +30,12 @@ function isOverdue(nextDueAt: string | null | undefined): boolean {
 
 function isDueToday(nextDueAt: string | null | undefined): boolean {
   if (!nextDueAt) return false;
-  return nextDueAt.split('T')[0] === today();
+  return (nextDueAt.includes('T') ? localDate(new Date(nextDueAt)) : nextDueAt) === today();
 }
 
 function isPracticedToday(lastPracticedAt: string | null | undefined): boolean {
   if (!lastPracticedAt) return false;
-  return lastPracticedAt.split('T')[0] === today();
+  return localDate(new Date(lastPracticedAt)) === today();
 }
 
 function isInactive(lastPracticedAt: string | null | undefined): boolean {
@@ -67,17 +74,21 @@ function recommendedAction(task: SupabaseTask, progress: SupabaseTaskProgress | 
 }
 
 // ── Merge task + progress into view model ─────────────────────
-function buildTaskWithProgress(
+export function buildTaskWithProgress(
   task: SupabaseTask,
   progressMap: Map<string, SupabaseTaskProgress>,
+  observationsMap: Map<string, TaskObservation[]> = new Map(),
 ): TaskWithProgress {
   const progress = progressMap.get(task.id) ?? null;
+  const observations = observationsMap.get(task.id) ?? [];
   const learned = progress?.learned_count ?? 0;
-  const target = progress?.target_count ?? 10; // Default target if none
+  const target = progress?.target_count ?? 5;
 
   return {
     ...task,
     progress,
+    observations,
+    latestObservation: observations[0] ?? null,
     progressPercent: progressPercent(learned, target),
     isOverdue: isOverdue(progress?.next_due_at),
     isDueToday: isDueToday(progress?.next_due_at),
@@ -88,9 +99,18 @@ function buildTaskWithProgress(
   };
 }
 
+export function createTaskWithProgress(
+  task: SupabaseTask,
+  progress: SupabaseTaskProgress | null,
+): TaskWithProgress {
+  const progressMap = new Map<string, SupabaseTaskProgress>();
+  if (progress) progressMap.set(task.id, progress);
+  return buildTaskWithProgress(task, progressMap);
+}
 // ── Fetch tasks for a child ───────────────────────────────
 export async function fetchTasksWithProgress(childId: string, status: 'active' | 'archived' | 'all' = 'active'): Promise<TaskWithProgress[]> {
-  return cachedQuery(`tasks:${childId}:${status}`, () => fetchTasksWithProgressUncached(childId, status));
+  if (!childId) return [];
+  return cachedQuery(`tasks:${childId}:${status}:${localDate()}`, () => fetchTasksWithProgressUncached(childId, status));
 }
 
 async function fetchTasksWithProgressUncached(childId: string, status: 'active' | 'archived' | 'all' = 'active'): Promise<TaskWithProgress[]> {
@@ -118,15 +138,31 @@ async function fetchTasksWithProgressUncached(childId: string, status: 'active' 
   const { data: tasks, error: taskErr } = await query;
 
   if (taskErr) throw new Error(taskErr.message);
+  const observations = await fetchTaskObservations(childId, taskIds);
+  const observationsMap = new Map<string, TaskObservation[]>();
+  observations.forEach((observation) => {
+    const list = observationsMap.get(observation.task_id) ?? [];
+    list.push(observation);
+    observationsMap.set(observation.task_id, list);
+  });
+  const monday = new Date();
+  monday.setDate(monday.getDate() - (monday.getDay() + 6) % 7);
+  const sunday = new Date(monday);
+  sunday.setDate(sunday.getDate() + 6);
+  const { data: sessions, error: scheduleError } = await supabase.from('scheduled_sessions')
+    .select('task_id').eq('child_id', childId)
+    .gte('scheduled_date', localDate(monday)).lte('scheduled_date', localDate(sunday));
+  if (scheduleError) throw new Error(scheduleError.message);
+  const scheduledIds = new Set((sessions ?? []).map((session) => session.task_id));
 
   // DB rows are looser than the app view-models (source_type/resources are text/json;
   // interest_level is text — see the interest_level→smallint migration TODO), so bridge
   // at this read boundary rather than casting each field.
   const progressMap = new Map<string, SupabaseTaskProgress>(
-    progressData.map((p) => [p.task_id, p as unknown as SupabaseTaskProgress])
+    progressData.map((p) => [p.task_id, { ...p, is_scheduled_this_week: scheduledIds.has(p.task_id) } as unknown as SupabaseTaskProgress])
   );
 
-  return (tasks ?? []).map((t) => buildTaskWithProgress(t as unknown as SupabaseTask, progressMap));
+  return (tasks ?? []).map((t) => buildTaskWithProgress(t as unknown as SupabaseTask, progressMap, observationsMap));
 }
 
 // ── Fetch dashboard summary ───────────────────────────────────
@@ -160,15 +196,16 @@ export function computeDashboardSummary(tasks: TaskWithProgress[]): DashboardSum
 
 // ── Upsert task progress ──────────────────────────────────────
 export async function updateTaskProgress(payload: UpdateProgressPayload): Promise<void> {
-  const { task_id, ...updates } = payload;
-  const { error } = await supabase
+  const { task_id, child_id, ...updates } = payload
+  if (!child_id) throw new Error('A learning context is required to update progress.');
+  let query = supabase
     .from('task_progress')
-    // interest_level is stored as text in the DB but the app types it as a number;
-    // bridge here until the interest_level→smallint migration lands.
     .update({ ...updates, updated_at: new Date().toISOString() } as unknown as TablesUpdate<'task_progress'>)
-    .eq('task_id', task_id);
-  if (error) throw new Error(error.message);
-  await delByPrefix('tasks:');
+    .eq('task_id', task_id)
+  if (child_id) query = query.eq('child_id', child_id)
+  const { error } = await query.select('id').single()
+  if (error) throw new Error(error.message)
+  await invalidateLearningData()
 }
 
 // ── Mark practiced today ─────────────────────────────────────
@@ -178,19 +215,23 @@ export async function markPracticedToday(
     learned_count: number;
     learning_stage?: string;
     next_due_at?: string | null;
-  }
+  },
+  childId?: string,
 ): Promise<void> {
-  const now = new Date().toISOString();
-  const { error } = await supabase
+  const now = new Date().toISOString()
+  if (!childId) throw new Error('A learning context is required to record practice.');
+  let query = supabase
     .from('task_progress')
     .update({
       last_practiced_at: now,
       updated_at: now,
       ...updates,
     } as unknown as TablesUpdate<'task_progress'>)
-    .eq('task_id', taskId);
-  if (error) throw new Error(error.message);
-  await delByPrefix('tasks:');
+    .eq('task_id', taskId)
+  if (childId) query = query.eq('child_id', childId)
+  const { error } = await query.select('id').single()
+  if (error) throw new Error(error.message)
+  await invalidateLearningData()
 }
 
 // ── Archive task ─────────────────────────────────────────────
@@ -213,19 +254,29 @@ export async function unarchiveTask(taskId: string): Promise<void> {
 
 // ── Assign task to child ──────────────────────────────────────
 export async function assignTaskToChild(taskId: string, childId: string): Promise<void> {
-  const { error } = await supabase
+  const { data: existing, error: lookupError } = await supabase
     .from('task_progress')
-    .insert({
-      task_id: taskId,
-      child_id: childId,
-      learning_stage: 'Not_Started',
-      learned_count: 0,
-      target_count: 5, // Default goal
-      repeat_interval: 1,
-      is_active: true,
-      is_scheduled_this_week: false
-    });
+    .select('id')
+    .eq('task_id', taskId)
+    .eq('child_id', childId)
+    .maybeSingle()
+  if (lookupError) throw new Error(lookupError.message)
 
-  if (error) throw new Error(error.message);
-  await delByPrefix('tasks:');
+  if (!existing) {
+    const { error } = await supabase
+      .from('task_progress')
+      .insert({
+        task_id: taskId,
+        child_id: childId,
+        learning_stage: 'Not_Started',
+        learned_count: 0,
+        target_count: 5,
+        repeat_interval: 1,
+        is_active: true,
+        is_scheduled_this_week: false
+      })
+    if (error) throw new Error(error.message)
+  }
+
+  await delByPrefix('tasks:')
 }

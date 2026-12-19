@@ -35,7 +35,7 @@ export function ThisWeekPage() {
     toasts, load,
     handleMarkPracticed, handleUpdateStage,
     handleUpdateInterest, handleUpdateProgress, handleArchive,
-    handleUnarchive, handleToggleSchedule,
+    handleUnarchive, handleToggleSchedule, handleStartTask,
   } = useTaskManagement(childId, 'scheduled');
 
   const [drawerTask, setDrawerTask] = useState<TaskWithProgress | null>(null);
@@ -68,6 +68,14 @@ export function ThisWeekPage() {
 
   useDocumentTitle('This Week');
 
+  async function handleStartAndOpen(task: TaskWithProgress) {
+    try {
+      await handleStartTask(task);
+      router.push(`/tasks/${task.id}/activities`);
+    } catch {
+      // The task hook already rolls back and shows the failure toast.
+    }
+  }
   if (error) return (
     <div className="flex flex-col items-center justify-center py-20 text-center">
       <div className="w-14 h-14 bg-red-50 rounded-2xl flex items-center justify-center mb-4">
@@ -185,6 +193,8 @@ export function ThisWeekPage() {
                   onUpdateStage={handleUpdateStage}
                   onUpdateInterest={handleUpdateInterest}
                   onToggleSchedule={handleToggleSchedule}
+                  onStart={handleStartAndOpen}
+                  onOpenActivities={(t) => router.push(`/tasks/${t.id}/activities`)}
                   onArchive={handleArchive}
                   onUnarchive={handleUnarchive}
                   onOpenDetails={(t) => setDrawerTask(t)}

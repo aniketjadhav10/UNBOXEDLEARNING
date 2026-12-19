@@ -4,7 +4,18 @@
 
 import { INACTIVITY_THRESHOLD_DAYS } from './constants';
 
-const TODAY_DATE = () => new Date().toISOString().split('T')[0];
+/** Calendar dates are local dates; UTC conversion can move midnight to yesterday. */
+export function localDate(date = new Date()): string {
+  return `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, '0')}-${String(date.getDate()).padStart(2, '0')}`;
+}
+
+const TODAY_DATE = () => localDate();
+
+/** Difference between local calendar days, including across DST boundaries. */
+export function calendarDayDifference(date: Date, reference: Date): number {
+  const day = (value: Date) => Date.UTC(value.getFullYear(), value.getMonth(), value.getDate());
+  return Math.round((day(date) - day(reference)) / 86400000);
+}
 
 /** Format a date string to a readable display string */
 export function formatDate(isoStr: string | null | undefined): string {
@@ -36,7 +47,7 @@ export function isOverdue(nextDueAt: string | null | undefined): boolean {
 /** Check if a due date is today */
 export function isDueToday(nextDueAt: string | null | undefined): boolean {
   if (!nextDueAt) return false;
-  return nextDueAt.split('T')[0] === TODAY_DATE();
+  return (nextDueAt.includes('T') ? localDate(new Date(nextDueAt)) : nextDueAt) === TODAY_DATE();
 }
 
 /** Check if a task has been inactive for INACTIVITY_THRESHOLD_DAYS days */

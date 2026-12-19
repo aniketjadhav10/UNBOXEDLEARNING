@@ -6,6 +6,7 @@
 import { supabase } from './supabase';
 import type { DbLessonPlan, DbScheduledSession, SessionStatus } from '../types/database';
 import type { TablesUpdate } from '../types/database.types';
+import { invalidateLearningData } from './taskService';
 
 // ── Lesson plans ─────────────────────────────────────────────
 export async function fetchLessonPlans(childId: string): Promise<DbLessonPlan[]> {
@@ -99,17 +100,75 @@ export async function createSession(payload: {
     .select()
     .single();
   if (error) throw new Error(error.message);
+  await invalidateLearningData();
   return data as DbScheduledSession;
 }
 
-export async function updateSessionStatus(id: string, status: SessionStatus): Promise<void> {
+export async function updateSessionStatus(id: string, status: SessionStatus, childId?: string): Promise<void> {
   const patch: TablesUpdate<'scheduled_sessions'> = { status };
-  if (status === 'completed') patch.completed_at = new Date().toISOString();
-  const { error } = await supabase.from('scheduled_sessions').update(patch).eq('id', id);
+  patch.completed_at = status === 'completed' ? new Date().toISOString() : null;
+  let query = supabase.from('scheduled_sessions').update(patch).eq('id', id);
+  if (childId) query = query.eq('child_id', childId);
+  const { error } = await query.select('id').single();
   if (error) throw new Error(error.message);
+  await invalidateLearningData();
 }
 
 export async function deleteSession(id: string): Promise<void> {
   const { error } = await supabase.from('scheduled_sessions').delete().eq('id', id);
   if (error) throw new Error(error.message);
+}
+
+export async function rescheduleSession(id: string, childId: string, date: string): Promise<void> {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) throw new Error('Choose a valid date.');
+  const { error } = await supabase.from('scheduled_sessions')
+    .update({ scheduled_date: date, status: 'planned', completed_at: null })
+    .eq('id', id).eq('child_id', childId).select('id').single();
+  if (error) throw new Error(error.message);
+  await invalidateLearningData();
+}
+export async function ensureTaskScheduledThisWeekSession(payload: {
+  childId: string;
+  taskId: string;
+  scheduledDate: string;
+}): Promise<void> {
+  const { childId, taskId, scheduledDate } = payload;
+  const { data: existing, error: readError } = await supabase
+    .from('scheduled_sessions')
+    .select('id')
+    .eq('child_id', childId)
+    .eq('task_id', taskId)
+    .eq('scheduled_date', scheduledDate)
+    .limit(1)
+    .maybeSingle();
+
+  if (readError) throw new Error(readError.message);
+  if (existing) return;
+
+  await createSession({
+    child_id: childId,
+    task_id: taskId,
+    scheduled_date: scheduledDate,
+    notes: 'manual',
+  });
+}
+
+export async function removeTaskScheduledThisWeekSessions(payload: {
+  childId: string;
+  taskId: string;
+  from: string;
+  to: string;
+}): Promise<void> {
+  const { childId, taskId, from, to } = payload;
+  const { error } = await supabase
+    .from('scheduled_sessions')
+    .delete()
+    .eq('child_id', childId)
+    .eq('task_id', taskId)
+    .gte('scheduled_date', from)
+    .lte('scheduled_date', to)
+    .in('status', ['planned', 'in_progress']);
+
+  if (error) throw new Error(error.message);
+  await invalidateLearningData();
 }

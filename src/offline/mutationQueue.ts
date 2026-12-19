@@ -6,6 +6,7 @@ import { openDB, type DBSchema } from 'idb';
 export interface QueuedMarkPracticed {
   id: string;
   taskId: string;
+  childId: string;
   taskName: string;
   updates: {
     learned_count: number;

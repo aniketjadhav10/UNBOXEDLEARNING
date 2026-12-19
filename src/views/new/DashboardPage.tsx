@@ -26,12 +26,15 @@ import { ProgressBar } from '../../components/ui/ProgressBar';
 import { SkeletonCard } from '../../components/ui/SkeletonCard';
 import { useSettingsStore } from '../../store/useSettingsStore';
 import { useTaskManagement } from '../../hooks/useTaskManagement';
+import { useDailyTaskActions } from '../../hooks/useDailyTaskActions';
+import { localDate } from '../../utils/date';
 import { fetchTasksWithProgress, computeDashboardSummary } from '../../services/taskService';
-import { fetchSessions, updateSessionStatus, type ScheduledSessionView } from '../../services/scheduleService';
-import { ScheduledTaskCard } from '../../components/tasks/ScheduledTaskCard';
+import { fetchActivitiesByTask } from '../../services/curriculumService';
+import { fetchSessions, type ScheduledSessionView } from '../../services/scheduleService';
+import { TaskCard } from '../../components/tasks/TaskCard';
 import { DashboardSummaryWidgets } from '../../components/tasks/DashboardSummaryWidgets';
 import { masteryRung, type LearningStage } from '../../lib/masteryLadder';
-import type { DashboardSummary } from '../../types/taskTypes';
+import type { DashboardSummary, TaskWithProgress } from '../../types/taskTypes';
 import { StaggerContainer, StaggerItem, ScaleOnHover, AnimatedCounter } from '../../components/motion/MotionWrappers';
 
 /* ─── Stat Card ─────────────────────────────────────────────── */
@@ -106,42 +109,60 @@ export function DashboardPage() {
   const { kids, subjects, topics, tasks, rawSubjects, rawTopics, rawTasks, taskProgress, loading, error, isEmpty, refresh } = useData();
   const { selectedChildId } = useSettingsStore();
 
-  const resolvedChildId = selectedChildId || (kids.length === 1 ? kids[0].id : null);
-  const childId = isAdmin ? (resolvedChildId || user?.id || '') : (user?.id || '');
+  const resolvedChildId = kids.find((kid) => kid.id === selectedChildId)?.id || kids[0]?.id || '';
+  const childId = isAdmin ? resolvedChildId : (user?.id || '');
 
   const [summary, setSummary] = useState<DashboardSummary | null>(null);
   const [summaryLoading, setSummaryLoading] = useState(false);
+  const [todaySessions, setTodaySessions] = useState<ScheduledSessionView[]>([]);
+  const [sessionsLoading, setSessionsLoading] = useState(false);
+  const [sessionsError, setSessionsError] = useState<string | null>(null);
+  const [generatingPlan, setGeneratingPlan] = useState(false);
+  const [activitiesMap, setActivitiesMap] = useState<Record<string, any[]>>({});
 
   // ── "Needs Attention Today" — overdue/due-today tasks + today's scheduled sessions ──
   const {
     tasks: allTasksWithProgress,
-    handleMarkPracticed,
+    handleMarkPracticed, handleUpdateStage, handleUpdateInterest, handleToggleSchedule, handleStartTask,
   } = useTaskManagement(childId, 'all');
 
   const needsAttentionTasks = useMemo(
-    () => allTasksWithProgress.filter((t) => t.is_active !== false && (t.isOverdue || t.isDueToday)).slice(0, 5),
-    [allTasksWithProgress],
+    () => {
+      const todayTaskIds = new Set(todaySessions.map((session) => session.task_id).filter(Boolean));
+      return allTasksWithProgress.filter((t) => t.is_active !== false && !todayTaskIds.has(t.id) && (t.isOverdue || t.isDueToday)).slice(0, 5);
+    },
+    [allTasksWithProgress, todaySessions],
   );
 
-  const [todaySessions, setTodaySessions] = useState<ScheduledSessionView[]>([]);
-  const [sessionsLoading, setSessionsLoading] = useState(false);
-  const [generatingPlan, setGeneratingPlan] = useState(false);
-
   const loadTodaySessions = useCallback(async () => {
-    if (!childId) return;
+    if (!childId) { setTodaySessions([]); return; }
     setSessionsLoading(true);
+    setSessionsError(null);
     try {
-      const todayIso = new Date().toISOString().split('T')[0];
+      const todayIso = localDate();
       const sessions = await fetchSessions(childId, { from: todayIso, to: todayIso });
-      setTodaySessions(sessions.filter((s) => s.status === 'planned'));
+      setTodaySessions(sessions);
     } catch {
-      // non-critical — dashboard still works without today's sessions
+      setSessionsError("Today's sessions could not load. Please try again.");
     } finally {
       setSessionsLoading(false);
     }
   }, [childId]);
 
-  useEffect(() => { loadTodaySessions(); }, [loadTodaySessions]);
+  const { changeSessionStatus, moveSession, pendingIds } = useDailyTaskActions(todaySessions, setTodaySessions, loadTodaySessions)
+
+  useEffect(() => { loadTodaySessions(); }, [loadTodaySessions])
+
+  useEffect(() => {
+    const taskIds = todaySessions.map((session) => session.task_id).filter((id): id is string => Boolean(id))
+    if (taskIds.length === 0) {
+      setActivitiesMap({})
+      return
+    }
+    Promise.all(taskIds.map(async (taskId) => [taskId, await fetchActivitiesByTask(taskId)] as const))
+      .then((entries) => setActivitiesMap(Object.fromEntries(entries)))
+      .catch(() => setActivitiesMap({}))
+  }, [todaySessions])
 
   async function handleGenerateWeekPlan() {
     setGeneratingPlan(true);
@@ -157,21 +178,13 @@ export function DashboardPage() {
     }
   }
 
-  const taskById = useMemo(() => new Map(rawTasks.map((task) => [task.id, task])), [rawTasks]);
   const topicById = useMemo(() => new Map(rawTopics.map((topic) => [topic.id, topic])), [rawTopics]);
   const subjectById = useMemo(() => new Map(rawSubjects.map((subject) => [subject.id, subject])), [rawSubjects]);
-  const progressByTaskId = useMemo(
-    () => new Map(taskProgress.filter((p) => p.child_id === childId).map((p) => [p.task_id, p])),
-    [childId, taskProgress],
-  );
 
-  async function handleSessionAction(id: string, status: 'completed' | 'skipped' | 'planned') {
-    setTodaySessions((prev) => prev.filter((s) => s.id !== id));
-    try {
-      await updateSessionStatus(id, status);
-    } catch {
-      loadTodaySessions();
-    }
+  async function handleDailyStatus(session: ScheduledSessionView, task: TaskWithProgress | undefined, status: 'planned' | 'in_progress' | 'completed' | 'skipped') {
+    await changeSessionStatus(session.id, status,
+      status === 'in_progress' && task?.progress?.learning_stage === 'Not_Started'
+        ? () => handleStartTask(task) : undefined)
   }
 
   // ── "Curriculum Gaps" — subjects with no topics or no tasks yet ──
@@ -187,28 +200,9 @@ export function DashboardPage() {
   }, [rawSubjects, rawTopics, rawTasks]);
 
   useEffect(() => {
-    if (!childId) return;
-
-    let active = true;
-    async function loadSummary() {
-      setSummaryLoading(true);
-      try {
-        const data = await fetchTasksWithProgress(childId, 'all');
-        if (active) {
-          setSummary(computeDashboardSummary(data.filter(t => t.is_active !== false)));
-        }
-      } catch (err) {
-        console.error('Failed to load dashboard summary metrics:', err);
-      } finally {
-        if (active) setSummaryLoading(false);
-      }
-    }
-
-    loadSummary();
-    return () => {
-      active = false;
-    };
-  }, [childId]);
+    setSummary(computeDashboardSummary(allTasksWithProgress.filter((task) => task.is_active !== false)));
+    setSummaryLoading(false);
+  }, [allTasksWithProgress]);
 
   const greeting = () => {
     const h = new Date().getHours();
@@ -296,35 +290,52 @@ export function DashboardPage() {
       <section className="rounded-3xl border border-gray-100/80 bg-white p-4 shadow-card sm:p-5">
         <div className="mb-4 flex items-center justify-between gap-3">
           <div>
-            <h2 className="font-display text-base font-bold text-gray-900">Scheduled Today</h2>
-            <p className="text-xs font-medium text-gray-400">Lessons and practice selected for today.</p>
+            <h2 className="text-base font-bold text-gray-900">Today's Tasks</h2>
+            <p className="text-xs font-medium text-gray-500">{todaySessions.filter((session) => session.status === 'completed').length} of {todaySessions.length} complete</p>
           </div>
           <button onClick={() => router.push('/planner')} className="text-xs font-bold text-accent-pink hover:opacity-80">
             Week Plan
           </button>
         </div>
-        {sessionsLoading ? (
+        {sessionsError ? (
+          <div role="alert" className="text-sm text-rose-700">
+            {sessionsError} <button onClick={loadTodaySessions} className="min-h-11 px-3 font-semibold underline">Retry</button>
+          </div>
+        ) : sessionsLoading ? (
           <div className="space-y-2">
             {[...Array(2)].map((_, i) => <div key={i} className="h-36 rounded-2xl bg-gray-100 animate-pulse" />)}
           </div>
         ) : todaySessions.length > 0 ? (
           <div className="space-y-2">
-            {todaySessions.map((s) => {
-              const task = s.task_id ? taskById.get(s.task_id) : undefined;
+            {[...todaySessions].sort((a, b) => {
+              const order = { in_progress: 0, planned: 1, skipped: 2, completed: 3 };
+              return order[a.status] - order[b.status];
+            }).map((s) => {
+              const task = s.task_id ? allTasksWithProgress.find((item) => item.id === s.task_id) : undefined;
               const topic = task ? topicById.get(task.topic_id) : undefined;
               const subject = topic ? subjectById.get(topic.subject_id) : undefined;
-              const progress = task ? progressByTaskId.get(task.id) : undefined;
               return (
-                <ScheduledTaskCard
+                <TaskCard
                   key={s.id}
-                  session={s}
-                  task={task}
-                  topic={topic}
-                  subject={subject}
-                  progress={progress}
-                  onComplete={(id) => handleSessionAction(id, 'completed')}
-                  onSkip={(id) => handleSessionAction(id, 'skipped')}
-                  onReset={(id) => handleSessionAction(id, 'planned')}
+                  task={task ?? ({ id: s.task_id ?? s.id, name: s.label, topic_id: topic?.id ?? '', description: null, difficulty_level: null, age_group: null, source_type: 'manual', order_index: 0, is_active: true, task_type: 'lesson' } as TaskWithProgress)}
+                  subjectName={subject?.name}
+                  topicName={topic?.title}
+                  sessionStatus={s.status}
+                  sessionPending={pendingIds.has(s.id)}
+                  scheduledDate={s.scheduled_date}
+                  onReschedule={(date) => moveSession(s.id, date)}
+                  onSessionStatusChange={(status) => handleDailyStatus(s, task, status)}
+                  onMarkPracticed={handleMarkPracticed}
+                  onUpdateStage={handleUpdateStage}
+                  onUpdateInterest={handleUpdateInterest}
+                  activityCount={activitiesMap[task?.id ?? '']?.length ?? 0}
+                  expandableContent={task && (
+                    <div className="space-y-1.5">
+                      {activitiesMap[task.id]?.length ? activitiesMap[task.id].slice(0, 5).map((activity) => (
+                        <div key={activity.id} className="rounded-md bg-white/70 px-2 py-1 text-[11px] font-medium text-gray-600">{activity.name}</div>
+                      )) : <p className="text-[11px] text-gray-400">No activities yet.</p>}
+                    </div>
+                  )}
                 />
               );
             })}

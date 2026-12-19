@@ -182,6 +182,12 @@ export function DataProvider({ children }: { children: ReactNode }) {
 
   // Re-fetch whenever the auth session changes (login / logout)
   useEffect(() => {
+    const update = () => { void load(); };
+    window.addEventListener('unboxed:learning-updated', update);
+    return () => window.removeEventListener('unboxed:learning-updated', update);
+  }, [load]);
+
+  useEffect(() => {
     load();
     const { data: { subscription } } = supabase.auth.onAuthStateChange(
       (event) => {

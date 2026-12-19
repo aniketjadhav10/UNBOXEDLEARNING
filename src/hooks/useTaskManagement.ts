@@ -10,7 +10,10 @@ import {
   archiveTask,
   unarchiveTask,
 } from '../services/taskService';
+import { ensureTaskScheduledThisWeekSession, removeTaskScheduledThisWeekSessions } from '../services/scheduleService';
 import { enqueueMarkPracticed } from '../offline/mutationQueue';
+import { localDate } from '../utils/date';
+import { useToastStore } from '../store/useToastStore';
 import type {
   TaskWithProgress,
   DashboardSummary,
@@ -22,6 +25,24 @@ import type {
 } from '../types/taskTypes';
 
 export type ToastType = 'success' | 'error' | 'info';
+
+function mondayOf(date: Date): Date {
+  const next = new Date(date);
+  const day = next.getDay();
+  next.setDate(next.getDate() + (day === 0 ? -6 : 1 - day));
+  next.setHours(0, 0, 0, 0);
+  return next;
+}
+
+function addDays(date: Date, days: number): Date {
+  const next = new Date(date);
+  next.setDate(next.getDate() + days);
+  return next;
+}
+
+function isoDate(date: Date): string {
+  return localDate(date);
+}
 export interface ToastMessage { id: number; type: ToastType; message: string }
 
 const EMPTY_FILTER: TaskFilter = {
@@ -57,6 +78,7 @@ export function useTaskManagement(childId: string, defaultTab: 'all' | 'today' |
 
   // ── Load tasks ──────────────────────────────────────────────
   const load = useCallback(async () => {
+    if (!childId) { setTasks([]); setSummary(null); setLoading(false); return; }
     try {
       setLoading(true);
       setError(null);
@@ -78,11 +100,16 @@ export function useTaskManagement(childId: string, defaultTab: 'all' | 'today' |
   useEffect(() => {
     const handleSynced = () => load();
     window.addEventListener('unboxed:queue-synced', handleSynced);
-    return () => window.removeEventListener('unboxed:queue-synced', handleSynced);
+    window.addEventListener('unboxed:learning-updated', handleSynced);
+    return () => {
+      window.removeEventListener('unboxed:queue-synced', handleSynced);
+      window.removeEventListener('unboxed:learning-updated', handleSynced);
+    };
   }, [load]);
 
   // ── Toast helpers ────────────────────────────────────────────
   const addToast = useCallback((type: ToastType, message: string) => {
+    useToastStore.getState().add({ type, message });
     const id = ++toastIdRef.current;
     setToasts((prev) => [...prev, { id, type, message }]);
     setTimeout(() => setToasts((prev) => prev.filter((t) => t.id !== id)), 3500);
@@ -99,6 +126,7 @@ export function useTaskManagement(childId: string, defaultTab: 'all' | 'today' |
 
   // ── Actions ──────────────────────────────────────────────────
   const handleMarkPracticed = useCallback(async (task: TaskWithProgress) => {
+    if (!task.progress || task.isPracticedToday || !childId) return;
     const prevCount = task.progress?.learned_count ?? 0;
     const targetCount = task.progress?.target_count ?? 5;
     const repeatInterval = task.progress?.repeat_interval ?? 1;
@@ -141,6 +169,8 @@ export function useTaskManagement(childId: string, defaultTab: 'all' | 'today' |
         : t.progress,
       progressPercent: Math.min(100, Math.round((newLearnedCount / targetCount) * 100)),
       isPracticedToday: true,
+      isOverdue: false,
+      isDueToday: false,
     }));
 
     const progressUpdate = {
@@ -150,13 +180,13 @@ export function useTaskManagement(childId: string, defaultTab: 'all' | 'today' |
     };
 
     if (typeof navigator !== 'undefined' && !navigator.onLine) {
-      await enqueueMarkPracticed({ taskId: task.id, taskName: task.name, updates: progressUpdate });
+      await enqueueMarkPracticed({ taskId: task.id, childId, taskName: task.name, updates: progressUpdate });
       addToast('info', `📴 "${task.name}" saved offline — will sync when back online.`);
       return;
     }
 
     try {
-      await markPracticedToday(task.id, progressUpdate);
+      await markPracticedToday(task.id, progressUpdate, childId);
       addToast('success', `✅ "${task.name}" marked as practiced!`);
       if (didUpgrade) {
         setTimeout(() => {
@@ -165,7 +195,7 @@ export function useTaskManagement(childId: string, defaultTab: 'all' | 'today' |
       }
     } catch {
       if (typeof navigator !== 'undefined' && !navigator.onLine) {
-        await enqueueMarkPracticed({ taskId: task.id, taskName: task.name, updates: progressUpdate });
+        await enqueueMarkPracticed({ taskId: task.id, childId, taskName: task.name, updates: progressUpdate });
         addToast('info', `📴 "${task.name}" saved offline — will sync when back online.`);
         return;
       }
@@ -173,7 +203,7 @@ export function useTaskManagement(childId: string, defaultTab: 'all' | 'today' |
       patchTask(task.id, () => task);
       addToast('error', 'Failed to update. Please try again.');
     }
-  }, [patchTask, addToast]);
+  }, [childId, patchTask, addToast]);
 
   const handleUpdateStage = useCallback(async (task: TaskWithProgress, stage: LearningStage) => {
     patchTask(task.id, (t) => ({
@@ -182,13 +212,13 @@ export function useTaskManagement(childId: string, defaultTab: 'all' | 'today' |
     }));
 
     try {
-      await updateTaskProgress({ task_id: task.id, learning_stage: stage });
+      await updateTaskProgress({ task_id: task.id, child_id: childId, learning_stage: stage });
       addToast('success', `Stage updated to "${stage.replace('_', ' ')}"`);
     } catch {
       patchTask(task.id, () => task);
       addToast('error', 'Failed to update stage.');
     }
-  }, [patchTask, addToast]);
+  }, [childId, patchTask, addToast]);
 
   const handleUpdateInterest = useCallback(async (task: TaskWithProgress, level: InterestLevel) => {
     patchTask(task.id, (t) => ({
@@ -197,35 +227,102 @@ export function useTaskManagement(childId: string, defaultTab: 'all' | 'today' |
     }));
 
     try {
-      await updateTaskProgress({ task_id: task.id, interest_level: level });
+      await updateTaskProgress({ task_id: task.id, child_id: childId, interest_level: level });
       addToast('success', 'Interest level updated');
     } catch {
       patchTask(task.id, () => task);
       addToast('error', 'Failed to update interest.');
     }
-  }, [patchTask, addToast]);
+  }, [childId, patchTask, addToast]);
 
   const handleToggleSchedule = useCallback(async (task: TaskWithProgress) => {
     const newVal = !task.progress?.is_scheduled_this_week;
+    const shouldIntroduce = newVal && task.progress?.learning_stage === 'Not_Started';
+    const nextStage = shouldIntroduce ? 'Introduced' : task.progress?.learning_stage;
+
     patchTask(task.id, (t) => ({
       ...t,
-      progress: t.progress ? { ...t.progress, is_scheduled_this_week: newVal } : t.progress,
+      progress: t.progress
+        ? {
+            ...t.progress,
+            is_scheduled_this_week: newVal,
+            ...(nextStage ? { learning_stage: nextStage } : {}),
+          }
+        : t.progress,
     }));
 
     try {
-      await updateTaskProgress({ task_id: task.id, is_scheduled_this_week: newVal });
-      addToast('success', newVal ? 'Scheduled for this week' : 'Unscheduled from this week');
+      await updateTaskProgress({
+        task_id: task.id,
+        child_id: childId,
+        is_scheduled_this_week: newVal,
+        ...(shouldIntroduce ? { learning_stage: 'Introduced' as LearningStage } : {}),
+      });
+
+      const weekStart = mondayOf(new Date());
+      if (newVal) {
+        await ensureTaskScheduledThisWeekSession({
+          childId,
+          taskId: task.id,
+          scheduledDate: localDate(),
+        });
+      } else {
+        await removeTaskScheduledThisWeekSessions({
+          childId,
+          taskId: task.id,
+          from: isoDate(weekStart),
+          to: isoDate(addDays(weekStart, 6)),
+        });
+      }
+
+      addToast('success', newVal ? 'Scheduled and moved to introduced' : 'Unscheduled from this week');
+    } catch {
+      await updateTaskProgress({
+        task_id: task.id, child_id: childId,
+        is_scheduled_this_week: task.progress?.is_scheduled_this_week ?? false,
+        learning_stage: task.progress?.learning_stage,
+      }).catch(() => undefined);
+      await load();
+      addToast('error', 'Failed to update schedule. Please try again.');
+    }
+  }, [childId, patchTask, addToast, load]);
+
+  const handleStartTask = useCallback(async (task: TaskWithProgress) => {
+    const nextStage: LearningStage = task.progress?.learning_stage === 'Not_Started'
+      ? 'Introduced'
+      : task.progress?.learning_stage ?? 'Introduced';
+
+    patchTask(task.id, (t) => ({
+      ...t,
+      progress: t.progress
+        ? {
+            ...t.progress,
+            learning_stage: nextStage,
+            is_scheduled_this_week: true,
+          }
+        : t.progress,
+    }));
+
+    try {
+      await updateTaskProgress({
+        task_id: task.id,
+        child_id: childId,
+        learning_stage: nextStage,
+        is_scheduled_this_week: true,
+      });
+      addToast('success', nextStage === 'Introduced' ? 'Task started' : 'Task opened');
     } catch {
       patchTask(task.id, () => task);
-      addToast('error', 'Failed to update schedule.');
+      addToast('error', 'Failed to start task.');
+      throw new Error('Failed to start task.');
     }
-  }, [patchTask, addToast]);
+  }, [childId, patchTask, addToast]);
 
   const handleUpdateProgress = useCallback(async (payload: UpdateProgressPayload) => {
     const task = tasks.find((t) => t.id === payload.task_id);
     if (!task) return;
 
-    let finalPayload = { ...payload };
+    let finalPayload = { ...payload, child_id: childId };
     const targetCount = finalPayload.target_count ?? task.progress?.target_count ?? 5;
     const currentStage = finalPayload.learning_stage ?? task.progress?.learning_stage ?? 'Introduced';
     let newLearnedCount = finalPayload.learned_count ?? task.progress?.learned_count ?? 0;
@@ -382,6 +479,7 @@ export function useTaskManagement(childId: string, defaultTab: 'all' | 'today' |
     handleArchive,
     handleUnarchive,
     handleToggleSchedule,
+    handleStartTask,
     addToast,
   };
 }

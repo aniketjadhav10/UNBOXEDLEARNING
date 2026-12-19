@@ -21,6 +21,7 @@ import {
   ShieldCheck,
   Route,
   Globe,
+  Video,
 } from 'lucide-react';
 import Link from 'next/link';
 import { useRouter, usePathname } from 'next/navigation';
@@ -64,6 +65,7 @@ const ADMIN_NAV: NavItem[] = [
       { label: 'Kids', path: '/kids', icon: Users },
       { label: 'Global Templates', path: '/admin/templates', icon: LibraryBig },
       { label: 'Build 3–6 Library', path: '/admin/library-builder', icon: Globe },
+      { label: 'Video Library', path: '/admin/video-library', icon: Video },
       { label: 'AI Syllabus', path: '/syllabus-generator', icon: Sparkles },
       { label: 'System Logs', path: '/system/emails', icon: Mail },
       { label: 'AI Usage', path: '/system/ai-usage', icon: BrainCircuit },

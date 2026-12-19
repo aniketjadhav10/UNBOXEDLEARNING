@@ -6,6 +6,12 @@ import { createServerClient } from '@supabase/ssr';
 import { NextResponse, type NextRequest } from 'next/server';
 
 export async function middleware(request: NextRequest) {
+  // OAuth codes must be exchanged before the normal session guard redirects.
+  if (request.nextUrl.searchParams.has('code') && ['/', '/login'].includes(request.nextUrl.pathname)) {
+    const callback = request.nextUrl.clone();
+    callback.pathname = '/auth/callback';
+    return NextResponse.redirect(callback);
+  }
   let supabaseResponse = NextResponse.next({ request });
 
   const supabase = createServerClient(
@@ -59,6 +65,7 @@ export async function middleware(request: NextRequest) {
   // the dashboard shell.
   const isPublicRoute =
     pathname.startsWith('/login') ||
+    pathname.startsWith('/auth/callback') ||
     pathname.startsWith('/register') ||
     pathname.startsWith('/forgot-password') ||
     pathname.startsWith('/reset-password') ||
@@ -72,6 +79,9 @@ export async function middleware(request: NextRequest) {
 
   // ── Redirect unauthenticated users to /login ─────────────
   if (!user && !isPublicRoute) {
+    if (pathname.startsWith('/api/')) {
+      return NextResponse.json({ error: 'Please sign in again.' }, { status: 401 });
+    }
     return redirect('/login');
   }
 

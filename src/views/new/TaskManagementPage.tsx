@@ -78,7 +78,7 @@ export function TaskManagementPage({ defaultTab = 'all' }: { defaultTab?: TabKey
     toasts, addToast, load,
     handleMarkPracticed, handleUpdateStage,
     handleUpdateInterest, handleUpdateProgress, handleArchive,
-    handleUnarchive, handleToggleSchedule,
+    handleUnarchive, handleToggleSchedule, handleStartTask,
   } = useTaskManagement(childId, defaultTab);
 
   const [drawerTask, setDrawerTask] = useState<TaskWithProgress | null>(null);
@@ -133,7 +133,7 @@ export function TaskManagementPage({ defaultTab = 'all' }: { defaultTab?: TabKey
 
   async function handleCreateTask(data: any) {
     if (isAdmin && !resolvedChildId) {
-      addToast('error', 'Please select a child from the dashboard before adding a task.');
+      addToast('error', 'Complete parent setup before adding a task.');
       return;
     }
 
@@ -155,6 +155,15 @@ export function TaskManagementPage({ defaultTab = 'all' }: { defaultTab?: TabKey
     // Reload tasks
     load();
     setIsAddModalOpen(false);
+  }
+
+  async function handleStartAndOpen(task: TaskWithProgress) {
+    try {
+      await handleStartTask(task);
+      router.push(`/tasks/${task.id}/activities`);
+    } catch {
+      // The task hook already rolls back and shows the failure toast.
+    }
   }
 
   return (
@@ -292,6 +301,8 @@ export function TaskManagementPage({ defaultTab = 'all' }: { defaultTab?: TabKey
                     onUpdateStage={handleUpdateStage}
                     onUpdateInterest={handleUpdateInterest}
                     onToggleSchedule={handleToggleSchedule}
+                    onStart={handleStartAndOpen}
+                    onOpenActivities={(t) => router.push(`/tasks/${t.id}/activities`)}
                     onArchive={handleArchive}
                     onUnarchive={handleUnarchive}
                     onOpenDetails={(t) => setDrawerTask(t)}

@@ -4,6 +4,9 @@
 import { Edit2, MoreVertical, Trash2, Calendar, ChevronDown, ChevronUp } from 'lucide-react';
 import { useState } from 'react';
 
+type Accent = 'violet' | 'blue' | 'emerald' | 'amber' | 'rose' | 'cyan';
+type StatusTone = 'scheduled' | 'inProgress' | 'backlog' | 'mastered' | 'neutral';
+
 interface HierarchicalCardProps {
   title: string;
   subtitle?: string;
@@ -13,15 +16,65 @@ interface HierarchicalCardProps {
   progress?: number;
   progressColor?: string;
   statusHighlight?: 'scheduled' | 'completed' | 'default';
+  accent?: Accent;
+  statusItems?: { label: string; value: React.ReactNode; tone?: StatusTone; icon?: React.ReactNode }[];
   bottomProgressBar?: { current: number; total: number; colorClass: string };
   footerItems?: { label: string; value: React.ReactNode; icon?: React.ReactNode }[];
   onEdit?: () => void;
   onDelete?: () => void;
   onSchedule?: () => void;
   onAssign?: () => void;
+  assignLabel?: string;
   expandableContent?: React.ReactNode;
   onClick?: () => void;
 }
+
+const ACCENT_STYLES: Record<Accent, { shell: string; icon: string; rail: string; progress: string }> = {
+  violet: {
+    shell: 'from-violet-50/90 via-white to-white',
+    icon: 'bg-violet-100 text-violet-700 ring-violet-200',
+    rail: 'bg-violet-500',
+    progress: 'from-violet-500 to-fuchsia-500',
+  },
+  blue: {
+    shell: 'from-blue-50/90 via-white to-white',
+    icon: 'bg-blue-100 text-blue-700 ring-blue-200',
+    rail: 'bg-blue-500',
+    progress: 'from-blue-500 to-cyan-500',
+  },
+  emerald: {
+    shell: 'from-emerald-50/90 via-white to-white',
+    icon: 'bg-emerald-100 text-emerald-700 ring-emerald-200',
+    rail: 'bg-emerald-500',
+    progress: 'from-emerald-500 to-teal-500',
+  },
+  amber: {
+    shell: 'from-amber-50/90 via-white to-white',
+    icon: 'bg-amber-100 text-amber-700 ring-amber-200',
+    rail: 'bg-amber-500',
+    progress: 'from-amber-500 to-orange-500',
+  },
+  rose: {
+    shell: 'from-rose-50/90 via-white to-white',
+    icon: 'bg-rose-100 text-rose-700 ring-rose-200',
+    rail: 'bg-rose-500',
+    progress: 'from-rose-500 to-pink-500',
+  },
+  cyan: {
+    shell: 'from-cyan-50/90 via-white to-white',
+    icon: 'bg-cyan-100 text-cyan-700 ring-cyan-200',
+    rail: 'bg-cyan-500',
+    progress: 'from-cyan-500 to-sky-500',
+  },
+};
+
+const STATUS_STYLES: Record<StatusTone, string> = {
+  scheduled: 'bg-emerald-50 text-emerald-700 ring-emerald-100',
+  inProgress: 'bg-blue-50 text-blue-700 ring-blue-100',
+  backlog: 'bg-amber-50 text-amber-700 ring-amber-100',
+  mastered: 'bg-violet-50 text-violet-700 ring-violet-100',
+  neutral: 'bg-gray-50 text-gray-600 ring-gray-100',
+};
 
 export function HierarchicalCard({
   title,
@@ -30,73 +83,87 @@ export function HierarchicalCard({
   icon,
   badge,
   progress,
-  progressColor = 'from-violet-500 to-purple-600',
+  progressColor,
   statusHighlight = 'default',
+  accent = 'violet',
+  statusItems,
   bottomProgressBar,
   footerItems,
   onEdit,
   onDelete,
   onSchedule,
   onAssign,
+  assignLabel = 'Assign',
   expandableContent,
   onClick,
 }: HierarchicalCardProps) {
   const [menuOpen, setMenuOpen] = useState(false);
   const [isExpanded, setIsExpanded] = useState(false);
-
-  const baseClasses = "group relative bg-white rounded-2xl transition-all duration-300 overflow-hidden flex flex-col";
+  const accentStyle = ACCENT_STYLES[accent];
+  const resolvedProgressColor = progressColor ?? accentStyle.progress;
   const hoverCursor = onClick ? 'cursor-pointer' : '';
-  let statusClasses = "border border-gray-100 shadow-sm hover:shadow-md";
 
+  let statusClasses = 'border border-gray-100 shadow-sm hover:shadow-lg';
   if (statusHighlight === 'scheduled') {
-    statusClasses = "border-l-4 border-l-amber-500 border-y border-r border-y-gray-100 border-r-gray-100 shadow-md hover:shadow-lg bg-amber-50/10";
+    statusClasses = 'border border-emerald-100 shadow-md hover:shadow-lg';
   } else if (statusHighlight === 'completed') {
-    statusClasses = "border border-emerald-200 bg-emerald-50/10 shadow-sm hover:shadow-md";
+    statusClasses = 'border border-violet-100 shadow-sm hover:shadow-md';
   }
 
   return (
     <div
-      className={`${baseClasses} ${statusClasses} ${hoverCursor}`}
+      className={`group relative overflow-hidden rounded-2xl bg-gradient-to-br ${accentStyle.shell} ${statusClasses} ${hoverCursor} flex min-h-[13.5rem] flex-col transition-all duration-300 hover:-translate-y-0.5`}
       onClick={onClick}
     >
-      {/* ── Top Header Section ─────────────────────────────── */}
-      <div className="p-4 flex items-start justify-between">
-        <div className="flex gap-3 min-w-0">
+      <div className={`absolute inset-y-0 left-0 w-1 ${accentStyle.rail}`} />
+
+      <div className="flex items-start justify-between gap-2.5 p-3.5 pb-2.5 pl-5">
+        <div className="flex min-w-0 gap-3">
           {icon && (
-            <div className="flex-shrink-0 w-10 h-10 rounded-xl bg-gray-50 flex items-center justify-center text-gray-400 group-hover:bg-violet-50 group-hover:text-violet-600 transition-colors">
+            <div className={`flex h-10 w-10 flex-shrink-0 items-center justify-center rounded-xl text-base shadow-sm ring-1 ${accentStyle.icon}`}>
               {icon}
             </div>
           )}
           <div className="min-w-0 pt-0.5">
-            <div className="flex items-center gap-2">
-              <h3 className="font-bold text-gray-900 text-xs leading-tight line-clamp-2">
+            <div className="flex flex-wrap items-start gap-1.5">
+              <h3 className="line-clamp-2 text-[13px] font-bold leading-tight text-gray-950">
                 {title}
               </h3>
               {badge}
             </div>
-            {subtitle && <p className="text-xs text-violet-500 font-medium mt-0.5">{subtitle}</p>}
+            {subtitle && <p className="mt-0.5 text-[11px] font-bold text-violet-500">{subtitle}</p>}
           </div>
         </div>
 
-        {/* ── Card Header Actions ─────────────────────────────── */}
-        <div className="relative flex items-center gap-1" onClick={(e) => e.stopPropagation()}>
-          {onSchedule && (
+        <div className="relative flex flex-shrink-0 items-center gap-1" onClick={(e) => e.stopPropagation()}>
+          {onAssign && (
             <button
-              onClick={onSchedule}
-              title="Schedule Task"
-              className="flex items-center gap-1.5 px-2.5 py-1 bg-violet-50/70 hover:bg-violet-100 text-violet-600 rounded-lg transition-all"
-              aria-label="Schedule Task"
+              onClick={onAssign}
+              title={assignLabel}
+              className="flex min-h-7 items-center gap-1 rounded-lg bg-emerald-600 px-2 text-[9px] font-black uppercase tracking-wider text-white shadow-sm transition-all hover:bg-emerald-700 active:scale-95"
             >
-              <Calendar size={12} className="stroke-[2.5]" />
-              <span className="text-[10px] font-black uppercase tracking-wider leading-none">Schedule</span>
+              {assignLabel}
             </button>
           )}
 
-          {(onEdit || onDelete || onAssign) && (
+          {onSchedule && (
+            <button
+              onClick={onSchedule}
+              title="Schedule"
+              className="flex min-h-7 items-center gap-1 rounded-lg bg-white/85 px-2 text-[9px] font-black uppercase tracking-wider text-emerald-700 shadow-sm ring-1 ring-emerald-100 transition-colors hover:bg-emerald-50"
+              aria-label="Schedule"
+            >
+              <Calendar size={12} className="stroke-[2.5]" />
+              Schedule
+            </button>
+          )}
+
+          {(onEdit || onDelete) && (
             <div className="relative">
               <button
                 onClick={() => setMenuOpen(!menuOpen)}
-                className="p-1 text-gray-400 hover:text-gray-900 hover:bg-gray-100 rounded-lg transition-colors flex items-center justify-center"
+                className="flex h-7 w-7 items-center justify-center rounded-lg bg-white/75 text-gray-400 shadow-sm ring-1 ring-gray-100 transition-colors hover:bg-white hover:text-gray-900"
+                aria-label="More actions"
               >
                 <MoreVertical size={16} />
               </button>
@@ -104,19 +171,12 @@ export function HierarchicalCard({
               {menuOpen && (
                 <>
                   <div className="fixed inset-0 z-10" onClick={() => setMenuOpen(false)} />
-                  <div className="absolute right-0 mt-1 w-32 bg-white rounded-xl shadow-lg border border-gray-100 py-1 z-20 animate-fade-in">
-                    {onAssign && (
-                      <button
-                        onClick={() => { onAssign(); setMenuOpen(false); }}
-                        className="w-full flex items-center gap-2 px-3 py-2 text-xs font-semibold text-gray-600 hover:bg-violet-50 hover:text-violet-700 transition-colors"
-                      >
-                        <span className="text-[10px]">👤</span> Assign
-                      </button>
-                    )}
+                  <div className="absolute right-0 z-20 mt-1 w-32 overflow-hidden rounded-xl border border-gray-100 bg-white py-1 shadow-lg animate-fade-in">
+
                     {onEdit && (
                       <button
                         onClick={() => { onEdit(); setMenuOpen(false); }}
-                        className="w-full flex items-center gap-2 px-3 py-2 text-xs font-semibold text-gray-600 hover:bg-violet-50 hover:text-violet-700 transition-colors"
+                        className="flex w-full items-center gap-2 px-2.5 py-1.5 text-xs font-semibold text-gray-600 transition-colors hover:bg-violet-50 hover:text-violet-700"
                       >
                         <Edit2 size={12} /> Edit
                       </button>
@@ -124,7 +184,7 @@ export function HierarchicalCard({
                     {onDelete && (
                       <button
                         onClick={() => { onDelete(); setMenuOpen(false); }}
-                        className="w-full flex items-center gap-2 px-3 py-2 text-xs font-semibold text-red-500 hover:bg-red-50 transition-colors"
+                        className="flex w-full items-center gap-2 px-2.5 py-1.5 text-xs font-semibold text-red-500 transition-colors hover:bg-red-50"
                       >
                         <Trash2 size={12} /> Delete
                       </button>
@@ -137,46 +197,56 @@ export function HierarchicalCard({
         </div>
       </div>
 
-      {/* ── Description ───────────────────────────────────── */}
       {description && (
-        <div className="px-4 pb-3">
-          <p className="text-xs text-gray-400 line-clamp-2 leading-relaxed">
+        <div className="px-5 pb-2.5">
+          <p className="line-clamp-2 text-[11px] leading-relaxed text-gray-500">
             {description}
           </p>
         </div>
       )}
 
-      {/* ── Spacer ── */}
+      {statusItems && statusItems.length > 0 && (
+        <div className="px-5 pb-2.5">
+          <div className="grid grid-cols-2 gap-1">
+            {statusItems.map((item, idx) => (
+              <div key={idx} className={`flex min-w-0 items-center gap-1.5 rounded-lg px-2 py-1 text-[9px] font-black ring-1 ${STATUS_STYLES[item.tone ?? 'neutral']}`}>
+                {item.icon && <span className="flex-shrink-0 opacity-80">{item.icon}</span>}
+                <span className="truncate uppercase tracking-wide">{item.label}</span>
+                <span className="ml-auto text-[11px]">{item.value}</span>
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
+
       <div className="flex-1" />
 
-      {/* ── Progress Bar ──────────────────────────────────── */}
       {progress !== undefined && (
-        <div className="px-4 pb-3 space-y-1">
-          <div className="flex justify-between items-center text-[10px] font-bold">
-            <span className="text-gray-400 uppercase tracking-wider">Progress</span>
-            <span className="text-violet-600">{progress}%</span>
+        <div className="px-5 pb-2.5 space-y-1">
+          <div className="flex items-center justify-between text-[10px] font-black">
+            <span className="uppercase tracking-wider text-gray-400">Mastery</span>
+            <span className="text-gray-800">{progress}%</span>
           </div>
-          <div className="h-1 w-full bg-gray-50 rounded-full overflow-hidden">
+          <div className="h-1.5 w-full overflow-hidden rounded-full bg-white/80 ring-1 ring-gray-100">
             <div
-              className={`h-full bg-gradient-to-r ${progressColor} transition-all duration-700`}
+              className={`h-full bg-gradient-to-r ${resolvedProgressColor} transition-all duration-700`}
               style={{ width: `${progress}%` }}
             />
           </div>
         </div>
       )}
 
-      {/* ── Footer Stats ──────────────────────────────────── */}
       {footerItems && footerItems.length > 0 && (
-        <div className="px-3 py-3 bg-gray-50/50 border-t border-gray-50 flex flex-wrap items-center gap-2.5">
+        <div className="grid grid-cols-2 gap-px border-t border-white/70 bg-white/45 sm:grid-cols-3">
           {footerItems.map((item, idx) => (
-            <div key={idx} className="flex items-center gap-1 min-w-0">
-              {item.icon && <div className="text-gray-300 scale-90">{item.icon}</div>}
+            <div key={idx} className="flex min-w-0 items-center gap-1.5 bg-white/45 px-2.5 py-1.5">
+              {item.icon && <div className="text-gray-400">{item.icon}</div>}
               <div className="min-w-0">
-                <span className="text-[9px] text-gray-400 block leading-none uppercase font-bold tracking-tighter">
+                <span className="block text-[9px] font-black uppercase leading-none tracking-wide text-gray-400">
                   {item.label}
                 </span>
                 {typeof item.value === 'string' || typeof item.value === 'number' ? (
-                  <span className="text-[10px] font-black text-gray-700 truncate block">
+                  <span className="block truncate text-[11px] font-black text-gray-800">
                     {item.value}
                   </span>
                 ) : (
@@ -188,12 +258,10 @@ export function HierarchicalCard({
         </div>
       )}
 
-      {/* ── Hover Overlay Actions (Optional desktop polish) ── */}
-      <div className="absolute inset-0 bg-violet-600/0 group-hover:bg-violet-600/[0.02] pointer-events-none transition-colors duration-300" />
+      <div className="pointer-events-none absolute inset-0 bg-violet-600/0 transition-colors duration-300 group-hover:bg-violet-600/[0.02]" />
 
-      {/* ── Bottom Segmented Progress Bar ── */}
       {bottomProgressBar && (
-        <div className="flex h-1.5 w-full gap-0.5 mt-auto bg-white">
+        <div className="mt-auto flex h-1.5 w-full gap-0.5 bg-white">
           {Array.from({ length: bottomProgressBar.total }).map((_, i) => (
             <div
               key={i}
@@ -205,22 +273,20 @@ export function HierarchicalCard({
         </div>
       )}
 
-      {/* ── Expand Button ── */}
       {expandableContent && (
         <button
           onClick={(e) => {
             e.stopPropagation();
             setIsExpanded(!isExpanded);
           }}
-          className="w-full flex items-center justify-center py-2 bg-gray-50/50 hover:bg-violet-50/50 text-gray-400 hover:text-violet-600 border-t border-gray-50 transition-colors"
+          className="flex w-full items-center justify-center border-t border-white/70 bg-white/45 py-2 text-gray-400 transition-colors hover:bg-violet-50/60 hover:text-violet-600"
         >
           {isExpanded ? <ChevronUp size={16} /> : <ChevronDown size={16} />}
         </button>
       )}
 
-      {/* ── Expanded Content ── */}
       {expandableContent && isExpanded && (
-        <div className="px-4 py-3 border-t border-gray-50 bg-gray-50/30 animate-fade-in" onClick={(e) => e.stopPropagation()}>
+        <div className="border-t border-white/70 bg-white/55 px-4 py-3 animate-fade-in" onClick={(e) => e.stopPropagation()}>
           {expandableContent}
         </div>
       )}

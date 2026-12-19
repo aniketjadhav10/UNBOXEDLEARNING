@@ -1,5 +1,5 @@
 // UnBoxed Learning service worker — app-shell caching, offline fallback, push notifications.
-const SW_VERSION = 'v3';
+const SW_VERSION = 'v4';
 const SHELL_CACHE = `unboxed-shell-${SW_VERSION}`;
 const RUNTIME_CACHE = `unboxed-runtime-${SW_VERSION}`;
 const CACHES = [SHELL_CACHE, RUNTIME_CACHE];
@@ -38,6 +38,9 @@ self.addEventListener('fetch', (event) => {
   if (request.method !== 'GET') return;
   if (url.origin !== self.location.origin) return;
   if (url.pathname.startsWith('/api/')) return;
+  // Next's navigation payloads and auth callbacks must always reach the server.
+  if (request.headers.get('RSC') === '1' || url.searchParams.has('_rsc')) return;
+  if (url.pathname.startsWith('/auth/') || url.pathname === '/login' || url.searchParams.has('code')) return;
 
   // Navigations: network-first so users get fresh pages while online, with
   // an offline fallback (last-visited copy, else the static offline page).
@@ -46,7 +49,7 @@ self.addEventListener('fetch', (event) => {
       fetch(request)
         .then((response) => {
           const copy = response.clone();
-          caches.open(RUNTIME_CACHE).then((cache) => cache.put(request, copy));
+          if (response.ok && !response.redirected) caches.open(RUNTIME_CACHE).then((cache) => cache.put(request, copy));
           return response;
         })
         .catch(async () => {
@@ -65,7 +68,7 @@ self.addEventListener('fetch', (event) => {
         if (cached) return cached;
         return fetch(request).then((response) => {
           const copy = response.clone();
-          caches.open(RUNTIME_CACHE).then((cache) => cache.put(request, copy));
+          if (response.ok) caches.open(RUNTIME_CACHE).then((cache) => cache.put(request, copy));
           return response;
         });
       }),
@@ -73,19 +76,8 @@ self.addEventListener('fetch', (event) => {
     return;
   }
 
-  // Other same-origin GETs: stale-while-revalidate.
-  event.respondWith(
-    caches.match(request).then((cached) => {
-      const network = fetch(request)
-        .then((response) => {
-          const copy = response.clone();
-          caches.open(RUNTIME_CACHE).then((cache) => cache.put(request, copy));
-          return response;
-        })
-        .catch(() => cached);
-      return cached || network;
-    }),
-  );
+  // Other requests may contain authenticated or route-specific data.
+  // Let the browser and Next.js handle their cache semantics.
 });
 
 self.addEventListener('push', (event) => {

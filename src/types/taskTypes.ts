@@ -62,9 +62,23 @@ export interface SupabaseTaskProgress {
   notes?: string | null; // Added notes if needed, or check if it exists in DB
 }
 
+export interface TaskObservation {
+  id: string;
+  child_id: string;
+  task_id: string;
+  note: string;
+  learning_stage: LearningStage | null;
+  interest_level: number | null;
+  created_by: string | null;
+  created_at: string;
+  updated_at: string;
+}
+
 // ── Combined view model used in UI ───────────────────────────
 export interface TaskWithProgress extends SupabaseTask {
   progress: SupabaseTaskProgress | null;
+  observations?: TaskObservation[];
+  latestObservation?: TaskObservation | null;
   // Derived fields (computed client-side)
   progressPercent: number;
   isOverdue: boolean;
@@ -98,6 +112,7 @@ export interface DashboardSummary {
 // ── Task action payloads ──────────────────────────────────────
 export interface UpdateProgressPayload {
   task_id: string;
+  child_id?: string;
   learning_stage?: LearningStage;
   interest_level?: InterestLevel;
   learned_count?: number;
@@ -107,4 +122,3 @@ export interface UpdateProgressPayload {
   notes?: string;
   is_scheduled_this_week?: boolean;
 }
-
