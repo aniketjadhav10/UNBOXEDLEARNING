@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   ArrowDown,
   ArrowUp,
@@ -13,12 +13,16 @@ import {
   RefreshCw,
   Save,
   Search,
+  ShieldCheck,
+  Eye,
+  EyeOff,
   Trash2,
   X,
 } from 'lucide-react';
-import { useToast } from '../../store/useToastStore';
+import { useToast, useToastStore } from '../../store/useToastStore';
 import {
   addVideoToPlaylist,
+  checkYoutubeEmbeddable,
   createCategory,
   createPlaylist,
   createVideo,
@@ -39,9 +43,12 @@ import {
   type UlCategory,
   type UlPlaylistVideo,
   type VideoInput,
+  type YoutubeVerification,
 } from '../../services/videoLibraryService';
 
-type TabKey = 'categories' | 'videos' | 'playlists';
+type TabKey = 'videos' | 'categories' | 'playlists' | 'tv';
+type VideoFilter = 'all' | 'review' | 'live' | 'hidden' | 'issues';
+type PlaybackCheck = 'checking' | 'available' | 'blocked' | 'error';
 
 const inputClass = 'w-full min-h-10 rounded-lg border border-slate-200 bg-white px-3 py-2 text-sm text-slate-900 outline-none transition focus:border-violet-400 focus:ring-2 focus:ring-violet-100 disabled:bg-slate-50';
 const checkboxClass = 'h-4 w-4 rounded border-slate-300 text-violet-600 focus:ring-violet-500';
@@ -57,8 +64,8 @@ const emptyVideo: VideoInput = {
   duration_seconds: 0,
   sort_order: 0,
   is_todays_learning: false,
-  is_approved: true,
-  active: true,
+  is_approved: false,
+  active: false,
 };
 
 function messageFrom(error: unknown) {
@@ -160,6 +167,7 @@ function VideoForm({
   saving,
   editing,
   onChange,
+  onMetadata,
   onCancel,
   onSubmit,
 }: {
@@ -168,58 +176,68 @@ function VideoForm({
   saving: boolean;
   editing: boolean;
   onChange: (value: VideoInput) => void;
+  onMetadata: (id: string, result: YoutubeVerification) => void;
   onCancel: () => void;
-  onSubmit: () => void;
+  onSubmit: (approve: boolean) => void;
 }) {
+  const [verification, setVerification] = useState<{ id: string; state: 'checking' | 'allowed' | 'blocked' | 'error'; message: string; channel?: string | null }>({ id: '', state: 'error', message: '' });
+  useEffect(() => {
+    const id = value.youtube_id.trim();
+    if (!/^[A-Za-z0-9_-]{11}$/.test(id)) return;
+    const controller = new AbortController();
+    const timer = window.setTimeout(async () => {
+      setVerification({ id, state: 'checking', message: 'Checking YouTube embed permission…' });
+      try {
+        const result = await checkYoutubeEmbeddable(id, controller.signal);
+        if (controller.signal.aborted) return;
+        setVerification({ id, state: result.embeddable ? 'allowed' : 'blocked', message: result.embeddable ? 'Embedding is allowed. Preview the content before approval.' : result.reason || 'This video cannot be embedded.', channel: result.channel });
+        if (result.embeddable) onMetadata(id, result);
+      } catch (error) {
+        if (!controller.signal.aborted) setVerification({ id, state: 'error', message: messageFrom(error) });
+      }
+    }, 450);
+    return () => { window.clearTimeout(timer); controller.abort(); };
+  }, [value.youtube_id, onMetadata]);
+  const currentCheck = verification.id === value.youtube_id.trim() ? verification : null;
+  const canSave = currentCheck?.state === 'allowed';
+  const validId = /^[A-Za-z0-9_-]{11}$/.test(value.youtube_id.trim());
   const setYoutubeUrl = (youtubeUrl: string) => {
     const youtubeId = extractYoutubeId(youtubeUrl);
-    onChange({ ...value, youtube_url: youtubeUrl, youtube_id: youtubeId, thumbnail_url: value.thumbnail_url || youtubeThumbnailUrl(youtubeId) });
+    const previousAutoThumbnail = youtubeThumbnailUrl(value.youtube_id);
+    const changedVideo = youtubeId !== value.youtube_id;
+    onChange({ ...value, youtube_url: youtubeUrl, youtube_id: youtubeId, title: changedVideo ? '' : value.title, duration_seconds: changedVideo ? 0 : value.duration_seconds, thumbnail_url: !value.thumbnail_url || value.thumbnail_url === previousAutoThumbnail ? youtubeThumbnailUrl(youtubeId) : value.thumbnail_url });
+  };
+  const setYoutubeId = (youtubeId: string) => {
+    const previousAutoThumbnail = youtubeThumbnailUrl(value.youtube_id);
+    const changedVideo = youtubeId !== value.youtube_id;
+    onChange({ ...value, youtube_id: youtubeId, youtube_url: /^[A-Za-z0-9_-]{11}$/.test(youtubeId) ? `https://www.youtube.com/watch?v=${youtubeId}` : '', title: changedVideo ? '' : value.title, duration_seconds: changedVideo ? 0 : value.duration_seconds, thumbnail_url: !value.thumbnail_url || value.thumbnail_url === previousAutoThumbnail ? youtubeThumbnailUrl(youtubeId) : value.thumbnail_url });
   };
 
   return (
-    <div className="rounded-lg border border-blue-100 bg-white p-4 shadow-card">
-      <div className="grid gap-3 md:grid-cols-2 xl:grid-cols-4">
-        <Field label="YouTube URL">
-          <input className={inputClass} value={value.youtube_url} onChange={(event) => setYoutubeUrl(event.target.value)} placeholder="https://www.youtube.com/watch?v=..." />
-        </Field>
-        <Field label="YouTube ID">
-          <input className={inputClass} value={value.youtube_id} onChange={(event) => onChange({ ...value, youtube_id: event.target.value, thumbnail_url: value.thumbnail_url || youtubeThumbnailUrl(event.target.value) })} />
-        </Field>
-        <Field label="Title">
-          <input className={inputClass} value={value.title} onChange={(event) => onChange({ ...value, title: event.target.value })} placeholder="Video title" />
-        </Field>
-        <Field label="Category">
-          <select className={inputClass} value={value.category_id} onChange={(event) => onChange({ ...value, category_id: event.target.value })}>
-            <option value="">Select category</option>
-            {categories.map((category) => <option key={category.id} value={category.id}>{category.title}</option>)}
-          </select>
-        </Field>
-        <Field label="Duration seconds">
-          <input className={inputClass} type="number" min={0} value={value.duration_seconds} onChange={(event) => onChange({ ...value, duration_seconds: Number(event.target.value) || 0 })} />
-        </Field>
-        <Field label="Sort">
-          <input className={inputClass} type="number" value={value.sort_order} onChange={(event) => onChange({ ...value, sort_order: Number(event.target.value) || 0 })} />
-        </Field>
-        <Field label="Thumbnail URL">
-          <input className={inputClass} value={value.thumbnail_url} onChange={(event) => onChange({ ...value, thumbnail_url: event.target.value })} />
-        </Field>
-        <div className="flex flex-wrap items-end gap-2">
-          <Toggle label="Approved" checked={value.is_approved} onChange={(checked) => onChange({ ...value, is_approved: checked })} />
-          <Toggle label="Active" checked={value.active} onChange={(checked) => onChange({ ...value, active: checked })} />
-          <Toggle label="Today's" checked={value.is_todays_learning} onChange={(checked) => onChange({ ...value, is_todays_learning: checked })} />
-        </div>
+    <div className="space-y-5">
+      <div className="rounded-2xl border border-violet-100 bg-violet-50 p-4">
+        <p className="text-xs font-bold uppercase tracking-wide text-violet-700">1 · Add the video</p>
+        <p className="mt-1 text-sm text-slate-600">Paste a YouTube link. The title, thumbnail, and duration fill automatically when available.</p>
+        <div className="mt-3"><Field label="YouTube URL"><input autoFocus className={inputClass} value={value.youtube_url} onChange={(event) => setYoutubeUrl(event.target.value)} placeholder="https://www.youtube.com/watch?v=..." /></Field></div>
+        {!!(value.youtube_id || value.youtube_url) && <div role="status" className={`mt-3 rounded-lg border px-3 py-2 text-xs font-semibold ${canSave ? 'border-emerald-200 bg-emerald-50 text-emerald-700' : currentCheck?.state === 'blocked' ? 'border-rose-200 bg-rose-50 text-rose-700' : 'border-amber-200 bg-amber-50 text-amber-800'}`}>{currentCheck?.message || 'Enter a valid YouTube video URL to check embedding.'}</div>}
       </div>
-      <div className="mt-3 grid gap-3 md:grid-cols-[1fr_auto] md:items-end">
-        <Field label="Description">
-          <textarea className={`${inputClass} min-h-20 resize-y`} value={value.description ?? ''} onChange={(event) => onChange({ ...value, description: event.target.value })} placeholder="What this video supports" />
-        </Field>
-        <div className="flex flex-wrap gap-2">
-          <button className="inline-flex min-h-10 items-center gap-2 rounded-lg bg-blue-600 px-4 text-sm font-bold text-white transition hover:bg-blue-700 active:scale-95 disabled:opacity-60" disabled={saving || !value.title.trim() || !value.youtube_id.trim() || !value.category_id} onClick={onSubmit}>
-            {saving ? <Loader2 size={16} className="animate-spin" /> : <Save size={16} />}
-            {editing ? 'Update Video' : 'Add Video'}
-          </button>
-          {editing && <button className="min-h-10 rounded-lg px-3 text-sm font-bold text-slate-500 hover:bg-slate-100" onClick={onCancel}>Cancel</button>}
-        </div>
+      {canSave && <div>
+        <p className="text-xs font-bold uppercase tracking-wide text-violet-700">2 · Preview the content</p>
+        <p className="mt-1 text-sm text-slate-600">Embedding permission does not confirm that the video is suitable for your child or will play on every TV.</p>
+        <iframe title="YouTube embed preview" src={`https://www.youtube-nocookie.com/embed/${value.youtube_id}`} allow="accelerometer; autoplay; encrypted-media; gyroscope; picture-in-picture" allowFullScreen className="mt-3 aspect-video w-full rounded-xl border border-slate-200 bg-slate-100" />
+        {currentCheck.channel && <p className="mt-2 text-xs text-slate-500">Channel: {currentCheck.channel}</p>}
+      </div>}
+      <div className="space-y-3">
+        <p className="text-xs font-bold uppercase tracking-wide text-violet-700">3 · Organize and approve</p>
+        <Field label="Display title"><input className={inputClass} value={value.title} onChange={(event) => onChange({ ...value, title: event.target.value })} placeholder="Video title" /></Field>
+        <Field label="Category"><select className={inputClass} value={value.category_id} onChange={(event) => onChange({ ...value, category_id: event.target.value })}><option value="">Select category</option>{categories.map((category) => <option key={category.id} value={category.id}>{category.title}{category.active ? '' : ' (hidden)'}</option>)}</select></Field>
+        <Field label="Parent note (optional)"><textarea className={`${inputClass} min-h-20 resize-y`} value={value.description ?? ''} onChange={(event) => onChange({ ...value, description: event.target.value })} placeholder="Why this video is useful" /></Field>
+        <details className="rounded-lg border border-slate-200 p-3 text-sm text-slate-600"><summary className="cursor-pointer font-semibold">More video details</summary><div className="mt-3 grid gap-3 sm:grid-cols-2"><Field label="YouTube ID"><input className={inputClass} value={value.youtube_id} onChange={(event) => setYoutubeId(event.target.value)} /></Field><Field label="Duration in seconds"><input className={inputClass} type="number" min={0} value={value.duration_seconds} onChange={(event) => onChange({ ...value, duration_seconds: Number(event.target.value) || 0 })} /></Field><Field label="Sort order"><input className={inputClass} type="number" value={value.sort_order} onChange={(event) => onChange({ ...value, sort_order: Number(event.target.value) || 0 })} /></Field><Field label="Thumbnail URL"><input className={inputClass} value={value.thumbnail_url} onChange={(event) => onChange({ ...value, thumbnail_url: event.target.value })} /></Field></div></details>
+      </div>
+      <div className="sticky bottom-0 -mx-4 flex flex-wrap gap-2 border-t border-slate-200 bg-white px-4 py-3 sm:-mx-6 sm:px-6">
+        <button className="inline-flex min-h-11 items-center gap-2 rounded-lg border border-slate-200 px-4 text-sm font-bold text-slate-700 disabled:opacity-50" disabled={saving || !value.title.trim() || !value.category_id || !validId} onClick={() => onSubmit(false)}><Save size={16} />Save draft</button>
+        <button className="inline-flex min-h-11 items-center gap-2 rounded-lg bg-violet-700 px-4 text-sm font-bold text-white disabled:opacity-50" disabled={saving || !value.title.trim() || !value.category_id || !canSave || !categories.find((category) => category.id === value.category_id)?.active} onClick={() => onSubmit(true)}><ShieldCheck size={16} />{editing && value.is_approved ? 'Save and keep on TV' : 'Approve for TV'}</button>
+        <button className="min-h-11 px-3 text-sm font-semibold text-slate-500" onClick={onCancel}>Cancel</button>
       </div>
     </div>
   );
@@ -227,7 +245,8 @@ function VideoForm({
 
 export function VideoLibraryPage() {
   const toast = useToast();
-  const [tab, setTab] = useState<TabKey>('categories');
+  const showLoadError = useToastStore((state) => state.error);
+  const [tab, setTab] = useState<TabKey>('videos');
   const [categories, setCategories] = useState<UlCategory[]>([]);
   const [videos, setVideos] = useState<UlApprovedVideo[]>([]);
   const [playlists, setPlaylists] = useState<{ id: string; name: string; description: string | null; active: boolean }[]>([]);
@@ -235,6 +254,11 @@ export function VideoLibraryPage() {
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
   const [query, setQuery] = useState('');
+  const [videoFilter, setVideoFilter] = useState<VideoFilter>('all');
+  const [categoryFilter, setCategoryFilter] = useState('all');
+  const [videoOpen, setVideoOpen] = useState(false);
+  const [playbackChecks, setPlaybackChecks] = useState<Record<string, PlaybackCheck>>({});
+  const [checkingAll, setCheckingAll] = useState(false);
   const [categoryForm, setCategoryForm] = useState<CategoryInput>(emptyCategory);
   const [videoForm, setVideoForm] = useState<VideoInput>(emptyVideo);
   const [playlistForm, setPlaylistForm] = useState<PlaylistInput>(emptyPlaylist);
@@ -258,13 +282,14 @@ export function VideoLibraryPage() {
     }
   };
 
-  useEffect(() => { void load(); }, []);
   useEffect(() => {
-    if (!editingCategory) setCategoryForm({ ...emptyCategory, sort_order: nextSort(categories) });
-  }, [categories, editingCategory]);
-  useEffect(() => {
-    if (!editingVideo) setVideoForm({ ...emptyVideo, category_id: categories[0]?.id ?? '', sort_order: nextSort(videos) });
-  }, [categories, videos, editingVideo]);
+    fetchVideoLibraryData().then((data) => {
+      setCategories(data.categories);
+      setVideos(data.videos);
+      setPlaylists(data.playlists);
+      setPlaylistVideos(data.playlistVideos);
+    }).catch((error) => showLoadError(messageFrom(error), 'Could not load video library')).finally(() => setLoading(false));
+  }, [showLoadError]);
 
   const categoryById = useMemo(() => new Map(categories.map((category) => [category.id, category])), [categories]);
   const todaysPlaylist = useMemo(() => playlists.find((playlist) => playlist.name.trim().toLowerCase() === "today's learning"), [playlists]);
@@ -274,11 +299,58 @@ export function VideoLibraryPage() {
   }, [playlistVideos, todaysPlaylist]);
   const todaysVideoIds = useMemo(() => new Set(todaysMappings.map((item) => item.video_id)), [todaysMappings]);
   const todaysVideos = useMemo(() => todaysMappings.map((item) => videos.find((video) => video.id === item.video_id)).filter(Boolean) as UlApprovedVideo[], [todaysMappings, videos]);
+  const isLive = useCallback((video: UlApprovedVideo) => video.is_approved && video.active && Boolean(categoryById.get(video.category_id)?.active), [categoryById]);
+  const liveVideos = useMemo(() => videos.filter(isLive), [videos, isLive]);
+  const reviewCount = videos.filter((video) => !video.is_approved).length;
+  const hiddenCount = videos.length - reviewCount - liveVideos.length;
   const filteredVideos = useMemo(() => {
     const needle = query.trim().toLowerCase();
-    if (!needle) return videos;
-    return videos.filter((video) => [video.title, video.description, video.youtube_id, categoryById.get(video.category_id)?.title].some((value) => String(value ?? '').toLowerCase().includes(needle)));
-  }, [categoryById, query, videos]);
+    return videos.filter((video) => {
+      if (categoryFilter !== 'all' && video.category_id !== categoryFilter) return false;
+      if (videoFilter === 'review' && video.is_approved) return false;
+      if (videoFilter === 'live' && !isLive(video)) return false;
+      if (videoFilter === 'hidden' && (!video.is_approved || isLive(video))) return false;
+      if (videoFilter === 'issues' && playbackChecks[video.id] !== 'blocked') return false;
+      return !needle || [video.title, video.description, video.youtube_id, categoryById.get(video.category_id)?.title].some((value) => String(value ?? '').toLowerCase().includes(needle));
+    });
+  }, [categoryById, categoryFilter, isLive, playbackChecks, query, videoFilter, videos]);
+
+  const checkPlayback = async (video: UlApprovedVideo) => {
+    setPlaybackChecks((previous) => ({ ...previous, [video.id]: 'checking' }));
+    try {
+      const result = await checkYoutubeEmbeddable(video.youtube_id);
+      setPlaybackChecks((previous) => ({ ...previous, [video.id]: result.embeddable ? 'available' : 'blocked' }));
+    } catch {
+      setPlaybackChecks((previous) => ({ ...previous, [video.id]: 'error' }));
+    }
+  };
+  const checkSavedVideos = async () => {
+    setCheckingAll(true);
+    try {
+      for (const video of videos) await checkPlayback(video);
+    } finally {
+      setCheckingAll(false);
+    }
+  };
+
+  const openNewVideo = () => {
+    setEditingVideo(null);
+    setVideoForm({ ...emptyVideo, category_id: categories.find((category) => category.active)?.id ?? categories[0]?.id ?? '', sort_order: nextSort(videos) });
+    setVideoOpen(true);
+  };
+  const openVideo = (video: UlApprovedVideo) => {
+    setEditingVideo(video.id);
+    setVideoForm({ ...video, description: video.description ?? '' });
+    setVideoOpen(true);
+  };
+  const applyMetadata = useCallback((id: string, result: YoutubeVerification) => {
+    setVideoForm((previous) => previous.youtube_id !== id ? previous : {
+      ...previous,
+      title: previous.title || result.title || '',
+      thumbnail_url: !previous.thumbnail_url || previous.thumbnail_url === youtubeThumbnailUrl(id) ? result.thumbnailUrl || youtubeThumbnailUrl(id) : previous.thumbnail_url,
+      duration_seconds: previous.duration_seconds || result.durationSeconds || 0,
+    });
+  }, []);
 
   const runSave = async (action: () => Promise<void>, success: string) => {
     setSaving(true);
@@ -297,15 +369,35 @@ export function VideoLibraryPage() {
     if (editingCategory) await updateCategory(editingCategory, categoryForm);
     else await createCategory(categoryForm);
     setEditingCategory(null);
+    setCategoryForm({ ...emptyCategory, sort_order: nextSort(categories) + (editingCategory ? 0 : 10) });
   }, editingCategory ? 'Category updated.' : 'Category added.');
 
-  const saveVideo = () => runSave(async () => {
+  const saveVideo = async (approve: boolean) => {
+    setSaving(true);
+    try {
     const youtubeId = videoForm.youtube_id || extractYoutubeId(videoForm.youtube_url);
-    const payload = { ...videoForm, youtube_id: youtubeId, thumbnail_url: videoForm.thumbnail_url || youtubeThumbnailUrl(youtubeId) };
+    if (videos.some((video) => video.youtube_id === youtubeId && video.id !== editingVideo)) throw new Error('This YouTube video is already in your library.');
+    if (approve && !categories.find((category) => category.id === videoForm.category_id)?.active) throw new Error('Choose an active category before approving this video.');
+    const verification = approve ? await checkYoutubeEmbeddable(youtubeId) : null;
+    if (approve && !verification?.embeddable) throw new Error(verification?.reason || 'This video cannot be embedded.');
+    const payload = { ...videoForm, youtube_id: youtubeId, youtube_url: `https://www.youtube.com/watch?v=${youtubeId}`, thumbnail_url: videoForm.thumbnail_url || verification?.thumbnailUrl || youtubeThumbnailUrl(youtubeId), is_approved: approve, active: approve };
     if (editingVideo) await updateVideo(editingVideo, payload);
     else await createVideo(payload);
+    if (editingVideo) setPlaybackChecks((previous) => {
+      const next = { ...previous };
+      delete next[editingVideo];
+      return next;
+    });
     setEditingVideo(null);
-  }, editingVideo ? 'Video updated.' : 'Video added.');
+    setVideoOpen(false);
+    toast.success(approve ? 'Video approved for TV.' : 'Video saved as draft.');
+    await load();
+    } catch (error) {
+      toast.error(messageFrom(error), 'Could not save video');
+    } finally {
+      setSaving(false);
+    }
+  };
 
   const savePlaylist = () => runSave(async () => {
     if (editingPlaylist) await updatePlaylist(editingPlaylist, playlistForm);
@@ -320,9 +412,10 @@ export function VideoLibraryPage() {
 
   const addSelectedVideo = () => runSave(async () => {
     if (!todaysPlaylist || !selectedVideoId) return;
-    await addVideoToPlaylist(todaysPlaylist.id, selectedVideoId, todaysMappings.length + 1);
     const video = videos.find((item) => item.id === selectedVideoId);
-    if (video && !video.is_todays_learning) await updateVideo(video.id, { ...video, is_todays_learning: true });
+    if (!video || !isLive(video)) throw new Error('Only approved videos in active categories can be added to Today’s Learning.');
+    await addVideoToPlaylist(todaysPlaylist.id, selectedVideoId, todaysMappings.length + 1);
+    if (!video.is_todays_learning) await updateVideo(video.id, { ...video, is_todays_learning: true });
     setSelectedVideoId('');
   }, "Video added to Today's Learning.");
 
@@ -346,9 +439,10 @@ export function VideoLibraryPage() {
   }, 'Playlist order updated.');
 
   const tabs: { key: TabKey; label: string; icon: React.ElementType }[] = [
-    { key: 'categories', label: 'Categories', icon: Layers3 },
     { key: 'videos', label: 'Videos', icon: Film },
+    { key: 'categories', label: 'Categories', icon: Layers3 },
     { key: 'playlists', label: 'Playlists', icon: ListVideo },
+    { key: 'tv', label: 'TV view', icon: Eye },
   ];
 
   return (
@@ -358,17 +452,15 @@ export function VideoLibraryPage() {
           <div className="min-w-0">
             <p className="text-[11px] font-bold uppercase tracking-[0.18em] text-violet-500">Admin Tools</p>
             <h1 className="mt-1 text-2xl font-bold text-slate-950">Video Library</h1>
-            <p className="mt-1 max-w-2xl text-sm text-slate-600">Manage TV app categories, approved YouTube videos, and the Today's Learning playlist.</p>
+            <p className="mt-1 max-w-2xl text-sm text-slate-600">Review YouTube videos and choose what appears in your child’s TV library.</p>
           </div>
-          <button className="inline-flex min-h-11 items-center justify-center gap-2 rounded-lg border border-violet-100 bg-white px-4 text-sm font-bold text-violet-700 shadow-sm transition hover:bg-violet-50 active:scale-95" onClick={load} disabled={loading}>
-            <RefreshCw size={16} className={loading ? 'animate-spin' : ''} />
-            Refresh
-          </button>
+          <div className="flex flex-wrap gap-2"><button className="inline-flex min-h-11 items-center gap-2 rounded-lg border border-violet-100 bg-white px-4 text-sm font-bold text-violet-700 shadow-sm" onClick={load} disabled={loading}><RefreshCw size={16} className={loading ? 'animate-spin' : ''} />Refresh</button><button className="inline-flex min-h-11 items-center gap-2 rounded-lg bg-violet-700 px-4 text-sm font-bold text-white shadow-sm disabled:opacity-50" onClick={openNewVideo} disabled={categories.length === 0}><Plus size={16} />Add video</button></div>
         </div>
-        <div className="mt-5 grid gap-3 sm:grid-cols-3">
-          <div className="rounded-lg border border-violet-100 bg-white/80 p-3"><p className="text-[11px] font-bold uppercase text-slate-400">Categories</p><p className="mt-1 text-2xl font-bold text-violet-700">{categories.length}</p></div>
-          <div className="rounded-lg border border-blue-100 bg-white/80 p-3"><p className="text-[11px] font-bold uppercase text-slate-400">Videos</p><p className="mt-1 text-2xl font-bold text-blue-700">{videos.length}</p></div>
-          <div className="rounded-lg border border-emerald-100 bg-white/80 p-3"><p className="text-[11px] font-bold uppercase text-slate-400">Today's Learning</p><p className="mt-1 text-2xl font-bold text-emerald-700">{todaysMappings.length}</p></div>
+        <div className="mt-5 grid grid-cols-2 gap-3 lg:grid-cols-4">
+          <button onClick={() => { setTab('videos'); setVideoFilter('review'); }} className="rounded-xl border border-amber-100 bg-white/85 p-3 text-left"><p className="text-[11px] font-bold uppercase text-slate-500">Needs review</p><p className="mt-1 text-2xl font-bold text-amber-700">{reviewCount}</p></button>
+          <button onClick={() => { setTab('videos'); setVideoFilter('live'); }} className="rounded-xl border border-emerald-100 bg-white/85 p-3 text-left"><p className="text-[11px] font-bold uppercase text-slate-500">On TV</p><p className="mt-1 text-2xl font-bold text-emerald-700">{liveVideos.length}</p></button>
+          <button onClick={() => { setTab('videos'); setVideoFilter('hidden'); }} className="rounded-xl border border-slate-200 bg-white/85 p-3 text-left"><p className="text-[11px] font-bold uppercase text-slate-500">Hidden</p><p className="mt-1 text-2xl font-bold text-slate-700">{hiddenCount}</p></button>
+          <button onClick={() => setTab('categories')} className="rounded-xl border border-violet-100 bg-white/85 p-3 text-left"><p className="text-[11px] font-bold uppercase text-slate-500">Categories</p><p className="mt-1 text-2xl font-bold text-violet-700">{categories.length}</p></button>
         </div>
       </div>
 
@@ -392,7 +484,7 @@ export function VideoLibraryPage() {
         </div>
       ) : tab === 'categories' ? (
         <div className="space-y-4">
-          <CategoryForm value={categoryForm} saving={saving} editing={Boolean(editingCategory)} onChange={setCategoryForm} onSubmit={saveCategory} onCancel={() => setEditingCategory(null)} />
+          <CategoryForm value={categoryForm} saving={saving} editing={Boolean(editingCategory)} onChange={setCategoryForm} onSubmit={saveCategory} onCancel={() => { setEditingCategory(null); setCategoryForm({ ...emptyCategory, sort_order: nextSort(categories) }); }} />
           <div className="grid gap-3 md:grid-cols-2 xl:grid-cols-3">
             {categories.map((category) => (
               <div key={category.id} className="rounded-lg border border-violet-100 bg-white p-4 shadow-card transition hover:-translate-y-0.5 hover:shadow-card-hover">
@@ -404,10 +496,10 @@ export function VideoLibraryPage() {
                   <StatusPill active={category.active}>{category.active ? 'Active' : 'Hidden'}</StatusPill>
                 </div>
                 <div className="mt-4 flex items-center justify-between gap-3 border-t border-slate-100 pt-3">
-                  <span className="text-xs font-bold text-slate-400">Sort {category.sort_order}</span>
+                  <span className="text-xs font-bold text-slate-400">{videos.filter((video) => video.category_id === category.id).length} videos · Sort {category.sort_order}</span>
                   <div className="flex gap-1">
                     <button className="min-h-10 rounded-lg p-2 text-slate-500 hover:bg-blue-50 hover:text-blue-600" aria-label={`Edit ${category.title}`} onClick={() => { setEditingCategory(category.id); setCategoryForm({ title: category.title, description: category.description ?? '', sort_order: category.sort_order, active: category.active }); window.scrollTo({ top: 0, behavior: 'smooth' }); }}><Edit3 size={16} /></button>
-                    <button className="min-h-10 rounded-lg p-2 text-slate-500 hover:bg-rose-50 hover:text-rose-600" aria-label={`Delete ${category.title}`} onClick={() => window.confirm(`Delete ${category.title}? Linked videos will also be deleted by the database cascade.`) && void runSave(() => deleteCategory(category.id), 'Category deleted.')}><Trash2 size={16} /></button>
+                    <button className="min-h-10 rounded-lg p-2 text-slate-500 hover:bg-rose-50 hover:text-rose-600 disabled:cursor-not-allowed disabled:opacity-30" aria-label={`Delete ${category.title}`} title={videos.some((video) => video.category_id === category.id) ? 'Move or remove the videos first. You can also hide this category.' : 'Delete empty category'} disabled={videos.some((video) => video.category_id === category.id) || saving} onClick={() => window.confirm(`Delete empty category ${category.title}?`) && void runSave(() => deleteCategory(category.id), 'Category deleted.')}><Trash2 size={16} /></button>
                   </div>
                 </div>
               </div>
@@ -417,18 +509,18 @@ export function VideoLibraryPage() {
         </div>
       ) : tab === 'videos' ? (
         <div className="space-y-4">
-          <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
-            <p className="text-sm font-bold text-slate-700">Approved videos</p>
-            <div className="relative w-full sm:w-80">
-              <Search size={16} className="absolute left-3 top-1/2 -translate-y-1/2 text-slate-400" />
-              <input className={`${inputClass} pl-9`} value={query} onChange={(event) => setQuery(event.target.value)} placeholder="Search videos" />
+          <div className="rounded-xl border border-slate-200 bg-white p-4 shadow-card">
+            <div className="flex flex-wrap items-center justify-between gap-3"><div><h2 className="text-lg font-bold text-slate-950">Your videos</h2><p className="text-sm text-slate-500">Review drafts, organize categories, and approve videos for TV.</p></div><button disabled={checkingAll || videos.length === 0} onClick={() => void checkSavedVideos()} className="inline-flex min-h-10 items-center gap-2 rounded-lg border border-slate-200 px-3 text-xs font-bold text-slate-700 disabled:opacity-50"><RefreshCw size={14} className={checkingAll ? 'animate-spin' : ''} />{checkingAll ? 'Checking…' : 'Check saved videos'}</button></div>
+            <div className="mt-4 grid gap-2 sm:grid-cols-[minmax(0,1fr)_190px]">
+              <div className="relative"><Search size={16} className="absolute left-3 top-1/2 -translate-y-1/2 text-slate-400" /><input aria-label="Search videos" className={`${inputClass} pl-9`} value={query} onChange={(event) => setQuery(event.target.value)} placeholder="Search by title, category, or ID" /></div>
+              <select aria-label="Filter by category" className={inputClass} value={categoryFilter} onChange={(event) => setCategoryFilter(event.target.value)}><option value="all">All categories</option>{categories.map((category) => <option key={category.id} value={category.id}>{category.title}</option>)}</select>
             </div>
+            <div className="mt-3 flex flex-wrap gap-2">{([['all', 'All'], ['review', 'Needs review'], ['live', 'On TV'], ['hidden', 'Hidden'], ['issues', 'Playback issues']] as [VideoFilter, string][]).map(([key, label]) => <button key={key} onClick={() => setVideoFilter(key)} className={`min-h-9 rounded-full px-3 text-xs font-bold ${videoFilter === key ? 'bg-violet-700 text-white' : 'bg-slate-100 text-slate-600 hover:bg-slate-200'}`}>{label}</button>)}</div>
           </div>
-          <VideoForm value={videoForm} categories={categories} saving={saving} editing={Boolean(editingVideo)} onChange={setVideoForm} onSubmit={saveVideo} onCancel={() => setEditingVideo(null)} />
-          <div className="grid gap-3 lg:grid-cols-2">
+          <div className="grid gap-3 xl:grid-cols-2">
             {filteredVideos.map((video) => (
-              <div key={video.id} className="grid gap-3 rounded-lg border border-blue-100 bg-white p-3 shadow-card transition hover:-translate-y-0.5 hover:shadow-card-hover sm:grid-cols-[132px_1fr]">
-                <div className="aspect-video overflow-hidden rounded-lg bg-slate-100">
+              <div key={video.id} className="grid gap-3 rounded-xl border border-slate-200 bg-white p-3 shadow-card sm:grid-cols-[150px_1fr]">
+                <div className="aspect-video overflow-hidden rounded-lg bg-slate-100 sm:mt-1">
                   {/* eslint-disable-next-line @next/next/no-img-element */}
                   <img src={video.thumbnail_url || youtubeThumbnailUrl(video.youtube_id)} alt="" className="h-full w-full object-cover" />
                 </div>
@@ -438,27 +530,29 @@ export function VideoLibraryPage() {
                       <h3 className="text-sm font-bold text-slate-950">{video.title}</h3>
                       <p className="mt-1 line-clamp-2 text-xs leading-5 text-slate-500">{video.description || 'No description yet.'}</p>
                     </div>
-                    <StatusPill active={video.active && video.is_approved}>{video.active && video.is_approved ? 'Live' : 'Off'}</StatusPill>
+                    <StatusPill active={isLive(video)}>{isLive(video) ? 'On TV' : !video.is_approved ? 'Needs review' : 'Hidden'}</StatusPill>
                   </div>
                   <div className="mt-3 flex flex-wrap gap-2 text-[11px] font-bold text-slate-500">
                     <span className="rounded-full bg-blue-50 px-2.5 py-1 text-blue-700">{categoryById.get(video.category_id)?.title ?? 'No category'}</span>
                     <span className="rounded-full bg-slate-100 px-2.5 py-1">{durationLabel(video.duration_seconds)}</span>
-                    {video.is_todays_learning && <span className="rounded-full bg-emerald-50 px-2.5 py-1 text-emerald-700">Today's Learning</span>}
+                    {todaysVideoIds.has(video.id) && <span className="rounded-full bg-emerald-50 px-2.5 py-1 text-emerald-700">Today’s Learning</span>}
+                    {playbackChecks[video.id] && <span className={`rounded-full px-2.5 py-1 ${playbackChecks[video.id] === 'blocked' ? 'bg-rose-50 text-rose-700' : playbackChecks[video.id] === 'available' ? 'bg-emerald-50 text-emerald-700' : 'bg-amber-50 text-amber-700'}`}>{playbackChecks[video.id] === 'blocked' ? 'Playback issue' : playbackChecks[video.id] === 'available' ? 'Embed allowed' : playbackChecks[video.id] === 'checking' ? 'Checking…' : 'Check unavailable'}</span>}
                   </div>
                   <div className="mt-4 flex items-center justify-between gap-3 border-t border-slate-100 pt-3">
                     <span className="truncate text-xs font-bold text-slate-400">{video.youtube_id}</span>
-                    <div className="flex gap-1">
-                      <button className="min-h-10 rounded-lg p-2 text-slate-500 hover:bg-blue-50 hover:text-blue-600" aria-label={`Edit ${video.title}`} onClick={() => { setEditingVideo(video.id); setVideoForm({ ...video, description: video.description ?? '' }); window.scrollTo({ top: 0, behavior: 'smooth' }); }}><Edit3 size={16} /></button>
-                      <button className="min-h-10 rounded-lg p-2 text-slate-500 hover:bg-rose-50 hover:text-rose-600" aria-label={`Delete ${video.title}`} onClick={() => window.confirm(`Delete ${video.title}?`) && void runSave(() => deleteVideo(video.id), 'Video deleted.')}><Trash2 size={16} /></button>
+                    <div className="flex items-center gap-1">
+                      <button className="min-h-10 rounded-lg px-2 text-xs font-bold text-violet-700 hover:bg-violet-50" onClick={() => openVideo(video)}>{video.is_approved ? 'View / edit' : 'Review'}</button>
+                      {isLive(video) && <button className="min-h-10 rounded-lg p-2 text-slate-500 hover:bg-slate-100" aria-label={`Hide ${video.title} from TV`} disabled={saving} onClick={() => void runSave(async () => { await updateVideo(video.id, { ...video, active: false }); }, 'Video hidden from TV.')}><EyeOff size={16} /></button>}
+                      <button className="min-h-10 rounded-lg p-2 text-rose-500 hover:bg-rose-50" aria-label={`Delete ${video.title}`} disabled={saving} onClick={() => window.confirm(`Permanently delete ${video.title}?`) && void runSave(() => deleteVideo(video.id), 'Video deleted.')}><Trash2 size={16} /></button>
                     </div>
                   </div>
                 </div>
               </div>
             ))}
           </div>
-          {filteredVideos.length === 0 && <EmptyPanel icon={Film} title="No videos found" description="Add a video or clear the search filter." />}
+          {filteredVideos.length === 0 && <EmptyPanel icon={Film} title="No videos found" description={videoFilter === 'issues' ? 'Run Check saved videos to find links that YouTube no longer permits embedding.' : videos.length ? 'Try another filter or search.' : 'Add a category, then paste a YouTube URL to start reviewing videos.'} />}
         </div>
-      ) : (
+      ) : tab === 'playlists' ? (
         <div className="grid gap-4 xl:grid-cols-[minmax(0,1fr)_420px]">
           <div className="space-y-4">
             <div className="grid gap-3 rounded-lg border border-emerald-100 bg-white p-4 shadow-card md:grid-cols-[1fr_1.3fr_auto_auto] md:items-end">
@@ -494,17 +588,17 @@ export function VideoLibraryPage() {
 
           <div className="space-y-4 rounded-lg border border-emerald-100 bg-gradient-to-br from-emerald-50 via-white to-cyan-50 p-4 shadow-card">
             <div>
-              <h2 className="text-lg font-bold text-slate-950">Today's Learning</h2>
+              <h2 className="text-lg font-bold text-slate-950">Today’s Learning</h2>
               <p className="mt-1 text-sm text-slate-500">Choose the videos and order sent to the TV app daily playlist.</p>
             </div>
             {!todaysPlaylist ? (
-              <button className="inline-flex min-h-11 w-full items-center justify-center gap-2 rounded-lg bg-emerald-600 px-4 text-sm font-bold text-white transition hover:bg-emerald-700 active:scale-95" onClick={createTodaysPlaylist}><Plus size={16} />Create Today's Learning playlist</button>
+              <button className="inline-flex min-h-11 w-full items-center justify-center gap-2 rounded-lg bg-emerald-600 px-4 text-sm font-bold text-white transition hover:bg-emerald-700 active:scale-95" onClick={createTodaysPlaylist}><Plus size={16} />Create Today’s Learning playlist</button>
             ) : (
               <>
                 <div className="grid gap-2 sm:grid-cols-[1fr_auto]">
                   <select className={inputClass} value={selectedVideoId} onChange={(event) => setSelectedVideoId(event.target.value)}>
                     <option value="">Select a video to add</option>
-                    {videos.filter((video) => !todaysVideoIds.has(video.id)).map((video) => <option key={video.id} value={video.id}>{video.title}</option>)}
+                    {videos.filter((video) => isLive(video) && !todaysVideoIds.has(video.id)).map((video) => <option key={video.id} value={video.id}>{video.title}</option>)}
                   </select>
                   <button className="inline-flex min-h-10 items-center justify-center gap-2 rounded-lg bg-emerald-600 px-4 text-sm font-bold text-white transition hover:bg-emerald-700 active:scale-95 disabled:opacity-60" disabled={!selectedVideoId || saving} onClick={addSelectedVideo}><Plus size={16} />Add</button>
                 </div>
@@ -514,7 +608,7 @@ export function VideoLibraryPage() {
                       <GripVertical size={16} className="hidden shrink-0 text-slate-300 sm:block" />
                       <div className="min-w-0 flex-1">
                         <p className="truncate text-sm font-bold text-slate-900">{index + 1}. {video.title}</p>
-                        <p className="text-[11px] font-semibold text-slate-400">{durationLabel(video.duration_seconds)}</p>
+                        <p className="text-[11px] font-semibold text-slate-400">{durationLabel(video.duration_seconds)}{!isLive(video) ? ' · Hidden from TV view' : ''}</p>
                       </div>
                       <button className="min-h-10 rounded-lg p-2 text-slate-500 hover:bg-slate-100 disabled:opacity-30" disabled={index === 0} onClick={() => moveVideo(video.id, -1)} aria-label="Move up"><ArrowUp size={16} /></button>
                       <button className="min-h-10 rounded-lg p-2 text-slate-500 hover:bg-slate-100 disabled:opacity-30" disabled={index === todaysVideos.length - 1} onClick={() => moveVideo(video.id, 1)} aria-label="Move down"><ArrowDown size={16} /></button>
@@ -527,12 +621,27 @@ export function VideoLibraryPage() {
             )}
           </div>
         </div>
+      ) : (
+        <div className="space-y-4">
+          <div className="rounded-xl border border-violet-100 bg-white p-5 shadow-card"><div className="flex items-center gap-2 text-violet-700"><Eye size={20} /><h2 className="text-lg font-bold text-slate-950">Child’s TV view</h2></div><p className="mt-1 text-sm text-slate-600">Preview of approved, active videos in active categories. The Android app must apply the same filters when it loads videos.</p><p className="mt-3 text-xs font-semibold text-slate-500">{liveVideos.length} videos across {categories.filter((category) => category.active && liveVideos.some((video) => video.category_id === category.id)).length} categories</p></div>
+          {categories.filter((category) => category.active).map((category) => {
+            const categoryVideos = liveVideos.filter((video) => video.category_id === category.id);
+            if (!categoryVideos.length) return null;
+            return <section key={category.id} className="rounded-xl border border-slate-200 bg-white p-4 shadow-card"><div className="mb-3 flex items-center justify-between gap-3"><h3 className="font-bold text-slate-900">{category.title}</h3><span className="text-xs font-semibold text-slate-500">{categoryVideos.length} videos</span></div><div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-3">{categoryVideos.map((video) => <div key={video.id} className="overflow-hidden rounded-xl border border-slate-200 bg-slate-50"><div className="aspect-video bg-slate-100">
+              {/* eslint-disable-next-line @next/next/no-img-element */}
+              <img className="h-full w-full object-cover" src={video.thumbnail_url || youtubeThumbnailUrl(video.youtube_id)} alt="" />
+            </div><div className="p-3"><p className="line-clamp-2 text-sm font-bold text-slate-900">{video.title}</p><p className="mt-1 text-xs text-slate-500">{durationLabel(video.duration_seconds)}</p></div></div>)}</div></section>;
+          })}
+          {liveVideos.length === 0 && <EmptyPanel icon={Eye} title="Nothing is approved for TV yet" description="Review a video and approve it in an active category to see it here." />}
+        </div>
       )}
+
+      {videoOpen && <div className="fixed inset-0 z-50 flex justify-end bg-slate-950/50" onMouseDown={(event) => { if (event.target === event.currentTarget && !saving) setVideoOpen(false); }}><div role="dialog" aria-modal="true" aria-label={editingVideo ? 'Review video' : 'Add video'} className="flex h-full w-full max-w-2xl flex-col bg-white shadow-2xl"><div className="flex items-center justify-between border-b border-slate-200 px-4 py-4 sm:px-6"><div><p className="text-xs font-bold uppercase tracking-wide text-violet-600">Video review</p><h2 className="text-xl font-bold text-slate-950">{editingVideo ? 'Review video' : 'Add a video'}</h2></div><button aria-label="Close video editor" className="rounded-lg p-2 text-slate-500 hover:bg-slate-100" onClick={() => setVideoOpen(false)} disabled={saving}><X size={20} /></button></div><div className="min-h-0 flex-1 overflow-y-auto px-4 pt-5 sm:px-6"><VideoForm value={videoForm} categories={categories} saving={saving} editing={Boolean(editingVideo)} onChange={setVideoForm} onMetadata={applyMetadata} onSubmit={saveVideo} onCancel={() => setVideoOpen(false)} /></div></div></div>}
 
       <div className="rounded-lg border border-cyan-100 bg-cyan-50/80 p-4 text-xs leading-5 text-cyan-900">
         <div className="flex items-start gap-2">
           <CheckCircle2 size={16} className="mt-0.5 shrink-0" />
-          <p><span className="font-bold">Database note:</span> this dashboard uses the existing Supabase client and writes only to the `ul_` video-library tables.</p>
+          <p>Check playback on the Android TV before relying on a video. YouTube may change availability after approval.</p>
         </div>
       </div>
     </div>

@@ -21,6 +21,7 @@ const PAGE_TITLES: Record<string, string> = {
   'tasks':       'Learning Tasks',
   'this-week':   'This Week',
   'planner':     'Week Plan',
+  'daily-log':   'Daily Log',
   'reports':     'Reports',
   'settings':    'Settings',
   'family':      'Family Workspace',

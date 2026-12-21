@@ -465,7 +465,7 @@ export async function isEnrolledInSubject(childId: string, subjectId: string): P
 
 /** Create a new subject in the global library and auto-enroll a child in it */
 export async function createSubjectAndEnroll(
-  payload: { name: string; description?: string; color?: string; subject_type?: string },
+  payload: { name: string; description?: string; color?: string; subject_type?: string; estimated_weeks?: number | null },
   childId: string
 ): Promise<DbSubject> {
   const { data: { user } } = await supabase.auth.getUser();
@@ -478,6 +478,7 @@ export async function createSubjectAndEnroll(
       description: payload.description ?? null,
       color: payload.color ?? '#8b5cf6',
       subject_type: payload.subject_type ?? 'core',
+      estimated_weeks: payload.estimated_weeks ?? null,
       is_global: false,
       created_by: user.id,
       is_active: true,

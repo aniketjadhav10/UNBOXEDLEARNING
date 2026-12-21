@@ -5,6 +5,7 @@ import {
   BrainCircuit,
   CalendarCheck,
   CalendarClock,
+  ClipboardCheck,
   ChevronDown,
   GraduationCap,
   Heart,
@@ -53,6 +54,7 @@ const ADMIN_NAV: NavItem[] = [
     icon: CalendarCheck,
     subItems: [
       { label: 'Week Plan', path: '/planner', icon: CalendarClock },
+      { label: 'Daily Log', path: '/daily-log', icon: ClipboardCheck },
       { label: 'Reports', path: '/reports', icon: BarChart3 },
       { label: 'Archived', path: '/archived', icon: Archive },
     ]

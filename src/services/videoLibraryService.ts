@@ -40,6 +40,8 @@ export type CategoryInput = Omit<UlCategory, 'id'>;
 export type VideoInput = Omit<UlApprovedVideo, 'id'>;
 export type PlaylistInput = Omit<UlPlaylist, 'id'>;
 
+// The legacy ul_ tables are not represented in the generated Supabase schema.
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
 const db = supabase as any;
 
 function throwIfError(error: unknown) {
@@ -58,15 +60,16 @@ export function extractYoutubeId(url: string): string {
     const host = parsed.hostname.replace(/^www\./, '');
 
     if (host === 'youtu.be') {
-      return parsed.pathname.split('/').filter(Boolean)[0] ?? '';
+      const id = parsed.pathname.split('/').filter(Boolean)[0] ?? '';
+      return /^[a-zA-Z0-9_-]{11}$/.test(id) ? id : '';
     }
 
     if (host === 'youtube.com' || host === 'm.youtube.com' || host.endsWith('.youtube.com')) {
       const watchId = parsed.searchParams.get('v');
-      if (watchId) return watchId;
+      if (watchId) return /^[a-zA-Z0-9_-]{11}$/.test(watchId) ? watchId : '';
 
       const parts = parsed.pathname.split('/').filter(Boolean);
-      if (['embed', 'shorts', 'live'].includes(parts[0])) return parts[1] ?? '';
+      if (['embed', 'shorts', 'live'].includes(parts[0])) return /^[a-zA-Z0-9_-]{11}$/.test(parts[1] ?? '') ? parts[1] : '';
     }
   } catch {
     return '';
@@ -77,6 +80,22 @@ export function extractYoutubeId(url: string): string {
 
 export function youtubeThumbnailUrl(youtubeId: string): string {
   return youtubeId ? `https://img.youtube.com/vi/${youtubeId}/hqdefault.jpg` : '';
+}
+
+export interface YoutubeVerification {
+  embeddable: boolean;
+  reason?: string;
+  title?: string | null;
+  channel?: string | null;
+  thumbnailUrl?: string | null;
+  durationSeconds?: number;
+}
+
+export async function checkYoutubeEmbeddable(id: string, signal?: AbortSignal): Promise<YoutubeVerification> {
+  const response = await fetch(`/api/video-library/check-youtube?id=${encodeURIComponent(id)}`, { signal });
+  const result = await response.json() as YoutubeVerification & { error?: string };
+  if (!response.ok) throw new Error(result.error || 'Could not verify this YouTube video.');
+  return { ...result, embeddable: result.embeddable === true };
 }
 
 export async function fetchVideoLibraryData() {

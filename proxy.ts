@@ -122,6 +122,7 @@ export async function proxy(request: NextRequest) {
       '/kids', '/activities', '/tasks', '/scheduled', '/archived',
       '/syllabus-generator', '/reports', '/settings', '/family',
       '/admin', '/system', '/planner', '/development', '/roadmap',
+      '/daily-log',
     ];
     if (
       profile &&

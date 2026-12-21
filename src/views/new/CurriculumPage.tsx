@@ -11,16 +11,17 @@
 import { useEffect, useMemo, useState } from 'react';
 import { useRouter } from 'next/navigation';
 import {
-  BookOpen, Search, Plus, Wand2, CheckCircle2, BarChart3, CalendarClock,
-  ChevronRight, Sparkles, X, Loader2, Layers, Zap, Clock3, Archive, Trophy,
+  BookOpen, Plus, Wand2, BarChart3, CalendarClock,
+  ChevronRight, Sparkles, X, Loader2, Layers, Clock3, Archive, Trophy, ArrowUpRight, Filter,
 } from 'lucide-react';
+import { TaskDetailPanel } from '../../components/curriculum/TaskDetailPanel';
 import { HierarchicalCard } from '../../components/curriculum/HierarchicalCard';
 import { CurriculumFormModal, type FormField } from '../../components/curriculum/CurriculumFormModal';
 import { TopicPickerDrawer } from '../../components/curriculum/TopicPickerDrawer';
 import { SyllabusReviewPanel } from '../../components/curriculum/SyllabusReviewPanel';
 import { ConfirmModal } from '../../components/ui/ConfirmModal';
 import { EmptyState } from '../../components/ui/EmptyState';
-import { TaskCard, TaskCardSkeleton } from '../../components/tasks/TaskCard';
+import { CurriculumTaskRow } from '../../components/curriculum/CurriculumTaskRow';
 import {
   createItem, updateItem, deleteItem,
   fetchSubjects, fetchAllSubjectsFromLibrary, fetchTopics,
@@ -39,7 +40,6 @@ import { subjectEmoji, normalizeDifficulty } from '../../utils/string';
 import {
   getChildPlacement,
   getSubjectPlacementLabel,
-  getTaskPlacementLabel,
   getTopicPlacementLabel,
   isSubjectAppropriateForChild,
   isTaskAppropriateForChild,
@@ -59,6 +59,7 @@ function cardAccent(seed: string): 'violet' | 'blue' | 'emerald' | 'amber' | 'ro
 const SUBJECT_FIELDS: FormField[] = [
   { name: 'name', label: 'Subject Name', type: 'text', placeholder: 'e.g. Mathematics', required: true },
   { name: 'description', label: 'Description', type: 'textarea', placeholder: 'Short summary of the subject...' },
+  { name: 'estimated_weeks', label: 'Estimated weeks', type: 'number', placeholder: 'e.g. 12' },
 ];
 
 const TOPIC_FIELDS: FormField[] = [
@@ -67,11 +68,19 @@ const TOPIC_FIELDS: FormField[] = [
   { name: 'difficulty_level', label: 'Difficulty', type: 'select', options: [
     { value: 'Beginner', label: 'Beginner' }, { value: 'Intermediate', label: 'Intermediate' }, { value: 'Advanced', label: 'Advanced' },
   ]},
+  { name: 'estimated_hours', label: 'Estimated hours', type: 'number', placeholder: 'e.g. 8' },
 ];
 
 const TASK_FIELDS: FormField[] = [
   { name: 'name', label: 'Task Name', type: 'text', placeholder: 'e.g. Solve 2D Word Problems', required: true },
   { name: 'description', label: 'Description', type: 'textarea', placeholder: 'Specific instructions or goals...' },
+  { name: 'learning_objective', label: 'Learning objective', type: 'textarea', placeholder: 'What should the child learn?' },
+  { name: 'instructions', label: 'Instructions', type: 'textarea', placeholder: 'Steps for this task' },
+  { name: 'parent_guide', label: 'Parent guidance', type: 'textarea', placeholder: 'How can a parent help?' },
+  { name: 'materials_needed', label: 'Materials (comma separated)', type: 'text', placeholder: 'Paper, pencils' },
+  { name: 'estimated_minutes', label: 'Estimated minutes', type: 'number', placeholder: 'e.g. 25' },
+  { name: 'task_type', label: 'Task type', type: 'select', options: ['lesson', 'quiz', 'project', 'reading', 'worksheet', 'experiment', 'discussion'].map(value => ({ value, label: value[0].toUpperCase() + value.slice(1) })) },
+  { name: 'assessment_criteria', label: 'What success looks like', type: 'textarea' },
   { name: 'difficulty_level', label: 'Difficulty', type: 'select', options: [
     { value: 'Beginner', label: 'Beginner' }, { value: 'Intermediate', label: 'Intermediate' }, { value: 'Advanced', label: 'Advanced' },
   ]},
@@ -92,14 +101,16 @@ export function CurriculumPage({
   useDocumentTitle('Curriculum Builder');
   const router = useRouter();
   const toast = useToast();
-  const { rawChildren, rawTopics: allMyTopics, rawTasks: allMyTasks, taskProgress, refresh } = useData();
-  const { selectedChildId } = useSettingsStore();
-  const childId = selectedChildId || rawChildren?.[0]?.id || '';
+  const { rawChildren, rawTasks: allMyTasks, taskProgress, refresh } = useData();
+  const { selectedChildId, setSelectedChildId } = useSettingsStore();
+  const childId = rawChildren.find(child => child.id === selectedChildId)?.id || rawChildren?.[0]?.id || '';
   const selectedChild = useMemo(() => rawChildren.find((child) => child.id === childId) ?? null, [rawChildren, childId]);
   const childPlacement = useMemo(() => getChildPlacement(selectedChild), [selectedChild]);
 
   const [tab, setTab] = useState<'mine' | 'library'>(initialTab);
   const [search, setSearch] = useState('');
+  const [statusFilter, setStatusFilter] = useState<'all' | 'scheduled' | 'in_progress' | 'backlog' | 'mastered'>('all');
+  const [detailTask, setDetailTask] = useState<TaskWithProgress | null>(null);
 
   const [mySubjects, setMySubjects] = useState<DbSubject[]>([]);
   const [librarySubjects, setLibrarySubjects] = useState<SubjectWithEnrollment[]>([]);
@@ -184,6 +195,8 @@ export function CurriculumPage({
       const withEnrollment = await Promise.all(
         library.map(async (s) => ({ ...s, isEnrolled: childId ? await isEnrolledInSubject(childId, s.id) : false })),
       );
+      const childTopicEntries = childId ? await Promise.all(mine.map(async (subject) => [subject.id, await fetchTopics(subject.id, childId)] as const)) : [];
+      setTopicsBySubject(Object.fromEntries(childTopicEntries));
       const availableLibrarySubjects = withEnrollment.filter((subject) => isSubjectAppropriateForChild(subject, selectedChild).matches && !subject.isEnrolled);
       setLibrarySubjects(availableLibrarySubjects);
 
@@ -215,8 +228,8 @@ export function CurriculumPage({
   }, [childId, selectedChild]); // eslint-disable-line react-hooks/exhaustive-deps
 
   // ── Load topics for an expanded subject (dual-mode: mine vs library) ──
-  async function loadTopicsFor(subjectId: string, isLibrary: boolean) {
-    if (topicsBySubject[subjectId]) return;
+  async function loadTopicsFor(subjectId: string, isLibrary: boolean, force = false) {
+    if (topicsBySubject[subjectId] && !force) return;
     try {
       const topics = await fetchTopics(subjectId, isLibrary ? undefined : childId);
       const childTopics = topics.filter((topic) => isTopicAppropriateForChild(topic, selectedChild).matches);
@@ -270,7 +283,7 @@ export function CurriculumPage({
     if (selectedTopicId) loadTasksForTopic(selectedTopicId);
     else setSelectedTopicTasks([]);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [selectedTopicId]);
+  }, [selectedTopicId, childId]);
   useEffect(() => {
     const taskIds = selectedTopicTasks.map((task) => task.id);
     if (taskIds.length === 0) {
@@ -284,6 +297,7 @@ export function CurriculumPage({
         .from('activities')
         .select('*')
         .in('task_id', taskIds)
+        .eq('is_active', true)
         .order('order_index', { ascending: true });
 
       if (error || cancelled) return;
@@ -298,6 +312,13 @@ export function CurriculumPage({
     fetchTaskActivities();
     return () => { cancelled = true; };
   }, [selectedTopicTasks]);
+  useEffect(() => {
+    if (!detailTask || activitiesMap[detailTask.id]) return;
+    let active = true;
+    supabase.from('activities').select('*').eq('task_id', detailTask.id).eq('is_active', true).order('order_index', { ascending: true })
+      .then(({ data }) => { if (active) setActivitiesMap(previous => ({ ...previous, [detailTask.id]: (data ?? []) as DbActivity[] })); });
+    return () => { active = false; };
+  }, [detailTask, activitiesMap]);
 
   // On mount: if a subject was passed in, make sure its topics are loaded (and its rail row expanded).
   useEffect(() => {
@@ -317,7 +338,7 @@ export function CurriculumPage({
   const {
     filtered: allFilteredTasks,
     handleMarkPracticed, handleUpdateStage, handleUpdateInterest, handleToggleSchedule, handleStartTask,
-    handleArchive, handleUnarchive, load: reloadTaskList
+    handleArchive, load: reloadTaskList
   } = useTaskManagement(childId, 'all');
 
   const topicTasksWithProgress = useMemo(() => {
@@ -349,18 +370,20 @@ export function CurriculumPage({
   // ── Subject CRUD ──────────────────────────────────────────
   async function handleSubjectSubmit(data: any) {
     try {
+      const payload = { ...data, estimated_weeks: data.estimated_weeks ? Number(data.estimated_weeks) : null };
       if (subjectModal.editing) {
-        await updateItem<DbSubject>('subjects', subjectModal.editing.id, data);
+        await updateItem<DbSubject>('subjects', subjectModal.editing.id, payload);
         toast.success(`"${data.name}" updated`);
       } else {
-        if (!childId) { toast.error('Complete parent setup first.'); return; }
-        await createSubjectAndEnroll({ name: data.name, description: data.description }, childId);
+        if (!childId) throw new Error('Complete parent setup first.');
+        await createSubjectAndEnroll({ name: data.name, description: data.description, estimated_weeks: payload.estimated_weeks }, childId);
         toast.success(`"${data.name}" created and enrolled!`);
       }
       await loadSubjects();
       refresh();
-    } catch {
-      toast.error('Failed to save subject.');
+    } catch (error) {
+      toast.error(error instanceof Error ? error.message : 'Failed to save subject.');
+      throw error;
     }
   }
 
@@ -376,7 +399,7 @@ export function CurriculumPage({
       if (!res.ok) { const e = await res.json().catch(() => ({})); throw new Error(e.error || 'Failed to generate content'); }
       toast.success(`AI generated topics & tasks for "${subject.name}"!`);
       setTopicsBySubject((prev) => { const next = { ...prev }; delete next[subject.id]; return next; });
-      loadTopicsFor(subject.id, false);
+      loadTopicsFor(subject.id, false, true);
       refresh();
     } catch (err: any) {
       toast.error(err.message || 'AI generation failed.');
@@ -387,20 +410,22 @@ export function CurriculumPage({
 
   // ── Topic CRUD ────────────────────────────────────────────
   async function handleTopicSubmit(data: any) {
-    if (!selectedSubjectId) return;
+    if (!selectedSubjectId) throw new Error('Select a subject first.');
     try {
+      const payload = { ...data, estimated_hours: data.estimated_hours ? Number(data.estimated_hours) : null };
       if (topicModal.editing) {
-        await updateItem<DbTopic>('topics', topicModal.editing.id, data);
+        await updateItem<DbTopic>('topics', topicModal.editing.id, payload);
         toast.success(`"${data.title}" updated`);
       } else {
         const existing = topicsBySubject[selectedSubjectId] ?? [];
-        await createItem<DbTopic>('topics', { ...data, subject_id: selectedSubjectId, is_active: true, order_index: existing.length });
+        await createItem<DbTopic>('topics', { ...payload, subject_id: selectedSubjectId, is_active: true, order_index: existing.length });
         toast.success(`"${data.title}" created!`);
       }
       setTopicsBySubject((prev) => { const next = { ...prev }; delete next[selectedSubjectId]; return next; });
-      loadTopicsFor(selectedSubjectId, tab === 'library');
-    } catch {
-      toast.error('Failed to save topic.');
+      loadTopicsFor(selectedSubjectId, tab === 'library', true);
+    } catch (error) {
+      toast.error(error instanceof Error ? error.message : 'Failed to save topic.');
+      throw error;
     }
   }
 
@@ -427,19 +452,29 @@ export function CurriculumPage({
 
   // ── Task CRUD (Tree view) ────────────────────────────────
   async function handleTaskSubmit(data: any) {
-    if (!selectedTopicId) return;
+    const topicId = selectedTopicId || taskModal.editing?.topic_id;
+    if (!topicId) throw new Error('Select a topic first.');
     try {
+      const payload = {
+        ...data,
+        materials_needed: typeof data.materials_needed === 'string'
+          ? data.materials_needed.split(',').map((item: string) => item.trim()).filter(Boolean)
+          : data.materials_needed ?? [],
+        estimated_minutes: Number(data.estimated_minutes) || 0,
+      };
       if (taskModal.editing) {
-        await updateItem<DbTask>('tasks', taskModal.editing.id, data);
+        await updateItem<DbTask>('tasks', taskModal.editing.id, payload);
         toast.success(`"${data.name}" updated`);
       } else {
-        const task = await createItem<DbTask>('tasks', { ...data, topic_id: selectedTopicId, is_active: true, order_index: selectedTopicTasks.length, source_type: 'manual' });
+        const task = await createItem<DbTask>('tasks', { ...payload, topic_id: topicId, is_active: true, order_index: selectedTopicTasks.length, source_type: 'manual' });
         if (childId) await assignTaskToChild(task.id, childId).catch(() => {});
         toast.success(`"${data.name}" created!`);
       }
-      loadTasksForTopic(selectedTopicId);
-    } catch {
-      toast.error('Failed to save task.');
+      loadTasksForTopic(topicId);
+      refresh();
+    } catch (error) {
+      toast.error(error instanceof Error ? error.message : 'Failed to save task.');
+      throw error;
     }
   }
 
@@ -449,7 +484,7 @@ export function CurriculumPage({
       await deleteItem(confirmDelete.table, confirmDelete.id);
       toast.success(`"${confirmDelete.label}" deleted`);
       if (confirmDelete.table === 'subjects') { setSelectedSubjectId(null); loadSubjects(); }
-      else if (confirmDelete.table === 'topics') { setSelectedTopicId(null); if (selectedSubjectId) { setTopicsBySubject((p) => { const n = { ...p }; delete n[selectedSubjectId]; return n; }); loadTopicsFor(selectedSubjectId, tab === 'library'); } }
+      else if (confirmDelete.table === 'topics') { setSelectedTopicId(null); if (selectedSubjectId) { setTopicsBySubject((p) => { const n = { ...p }; delete n[selectedSubjectId]; return n; }); loadTopicsFor(selectedSubjectId, tab === 'library', true); } }
       else if (selectedTopicId) loadTasksForTopic(selectedTopicId);
       refresh();
     } catch {
@@ -489,7 +524,7 @@ export function CurriculumPage({
       })
       await loadSubjects()
       refresh()
-      loadTopicsFor(topic.subject_id, false)
+      loadTopicsFor(topic.subject_id, false, true)
     } catch {
       toast.error('Failed to assign topic.')
     }
@@ -509,7 +544,7 @@ export function CurriculumPage({
       })
       await loadSubjects()
       refresh()
-      if (selectedSubjectId) loadTopicsFor(selectedSubjectId, false)
+      if (selectedSubjectId) loadTopicsFor(selectedSubjectId, false, true)
     } catch {
       toast.error('Failed to assign task.')
     } finally {
@@ -638,8 +673,7 @@ export function CurriculumPage({
 
     return [...mySubjects, ...librarySubjects].reduce<Record<string, { progress: number; topicsCount: number; tasksCount: number; scheduledCount: number; inProgressCount: number; backlogCount: number; masteredCount: number }>>((acc, subject) => {
       const loadedTopics = topicsBySubject[subject.id] ?? [];
-      const subjectTopics = allMyTopics.filter((topic) => topic.subject_id === subject.id);
-      const topics = subjectTopics.length > 0 ? subjectTopics : loadedTopics;
+      const topics = loadedTopics;
       const topicIds = new Set(topics.map((topic) => topic.id));
       const tasks = allMyTasks.filter((task) => topicIds.has(task.topic_id));
       let scheduledCount = 0;
@@ -667,11 +701,33 @@ export function CurriculumPage({
       };
       return acc;
     }, {});
-  }, [allMyTasks, allMyTopics, childId, librarySubjects, mySubjects, taskProgress, topicsBySubject]);
+  }, [allMyTasks, childId, librarySubjects, mySubjects, taskProgress, topicsBySubject]);
 
   const filteredSubjects = (tab === 'mine' ? mySubjects : librarySubjects).filter(
     (s) => !search.trim() || s.name.toLowerCase().includes(search.toLowerCase()),
   );
+  const visibleTasks = topicTasksWithProgress.filter((task) => {
+    const query = search.trim().toLowerCase();
+    if (query && !`${task.name} ${task.description ?? ''} ${task.learning_objective ?? ''}`.toLowerCase().includes(query)) return false;
+    const stage = task.progress?.learning_stage ?? 'Not_Started';
+    if (statusFilter === 'scheduled') return Boolean(task.progress?.is_scheduled_this_week);
+    if (statusFilter === 'in_progress') return stage === 'Introduced' || stage === 'Practicing';
+    if (statusFilter === 'backlog') return stage === 'Not_Started';
+    if (statusFilter === 'mastered') return stage === 'Comfortable' || stage === 'Confident';
+    return true;
+  });
+  const taskSearchResults = initialView === 'tasks' && !selectedSubjectId
+    ? allFilteredTasks.filter((task) => {
+      if (search.trim() && !`${task.name} ${task.description ?? ''} ${task.learning_objective ?? ''}`.toLowerCase().includes(search.trim().toLowerCase())) return false;
+      const stage = task.progress?.learning_stage ?? 'Not_Started';
+      if (statusFilter === 'scheduled') return Boolean(task.progress?.is_scheduled_this_week);
+      if (statusFilter === 'in_progress') return stage === 'Introduced' || stage === 'Practicing';
+      if (statusFilter === 'backlog') return stage === 'Not_Started';
+      if (statusFilter === 'mastered') return stage === 'Comfortable' || stage === 'Confident';
+      return true;
+    })
+    : [];
+  const currentDetailTask = detailTask ? allFilteredTasks.find(task => task.id === detailTask.id) ?? detailTask : null;
 
 
   // Compute task counts per topic for topics grid
@@ -712,6 +768,12 @@ export function CurriculumPage({
 
   return (
     <div className="animate-fade-in min-w-0 min-h-full bg-[#f4f6f8] py-2 pb-8">
+      <header className="mb-5 rounded-3xl bg-gradient-to-br from-slate-950 via-indigo-950 to-violet-800 p-5 text-white shadow-lg sm:p-7">
+        <div className="flex flex-wrap items-start justify-between gap-4"><div><p className="text-xs font-bold uppercase tracking-[0.18em] text-violet-200">Learning workspace</p><h1 className="mt-2 text-2xl font-bold sm:text-3xl">{initialView === 'tasks' && level === 1 ? 'Learning tasks' : 'Curriculum Builder'}</h1><p className="mt-2 max-w-xl text-sm text-violet-100">Review what is ready, find gaps, and plan the next learning step.</p></div><div className="flex flex-wrap gap-2"><button onClick={() => setAiBuildOpen(true)} className="inline-flex items-center gap-2 rounded-xl border border-white/30 bg-white/10 px-4 py-2.5 text-sm font-bold text-white hover:bg-white/20"><Wand2 size={16} /> Build with AI</button><button onClick={() => setSubjectModal({ open: true })} className="inline-flex items-center gap-2 rounded-xl bg-white px-4 py-2.5 text-sm font-bold text-indigo-900 hover:bg-violet-50"><Plus size={16} /> Add subject</button></div></div>
+        <div className="mt-6 grid gap-3 sm:grid-cols-[minmax(180px,1fr)_2fr]"><label className="text-xs font-bold text-violet-100">Child<select aria-label="Select child" value={childId} onChange={(event) => { setSelectedChildId(event.target.value); setDetailTask(null); }} className="mt-1 block w-full rounded-xl border border-white/20 bg-white px-3 py-2.5 text-sm font-medium text-slate-900">{rawChildren.map(child => <option key={child.id} value={child.id}>{child.name}</option>)}</select></label><label className="text-xs font-bold text-violet-100">Search<input value={search} onChange={(event) => setSearch(event.target.value)} placeholder={level === 1 && initialView !== 'tasks' ? 'Find a subject' : 'Find a task'} className="mt-1 block w-full rounded-xl border border-white/20 bg-white px-3 py-2.5 text-sm text-slate-900 outline-none focus:ring-2 focus:ring-violet-300" /></label></div>
+        {(level === 3 || initialView === 'tasks') && <div className="mt-4 flex flex-wrap items-center gap-2"><Filter size={15} className="text-violet-200" />{(['all', 'scheduled', 'in_progress', 'backlog', 'mastered'] as const).map(value => <button key={value} onClick={() => setStatusFilter(value)} className={`rounded-full px-3 py-1.5 text-xs font-bold ${statusFilter === value ? 'bg-white text-indigo-950' : 'border border-white/20 text-white hover:bg-white/10'}`}>{value === 'all' ? 'All' : value === 'in_progress' ? 'In progress' : value[0].toUpperCase() + value.slice(1)}</button>)}</div>}
+        {schedulingTopicId && <p role="status" className="mt-3 text-xs text-violet-100">Scheduling topic tasks…</p>}
+      </header>
       {/* ═══════════════════════════════════════════════════════════
           BREADCRUMB NAVIGATION
          ═══════════════════════════════════════════════════════════ */}
@@ -746,7 +808,7 @@ export function CurriculumPage({
       {/* ═══════════════════════════════════════════════════════════
           LEVEL 1 — SUBJECTS GRID
          ═══════════════════════════════════════════════════════════ */}
-      {level === 1 && (
+      {level === 1 && initialView !== 'tasks' && (
         <div className="space-y-5">
           {/* Header bar */}
           <div className="flex flex-wrap items-center justify-between gap-2">
@@ -790,51 +852,27 @@ export function CurriculumPage({
               />
             )
           ) : (
-            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-4">
+            <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-4">
               {filteredSubjects.map((s) => {
                 const isLibrary = tab === 'library';
                 const stats = isLibrary
                   ? { progress: 0, topicsCount: librarySubjectCounts[s.id]?.topicsCount ?? 0, tasksCount: librarySubjectCounts[s.id]?.tasksCount ?? 0, scheduledCount: 0, inProgressCount: 0, backlogCount: 0, masteredCount: 0 }
                   : subjectStats[s.id] ?? { progress: 0, topicsCount: 0, tasksCount: 0, scheduledCount: 0, inProgressCount: 0, backlogCount: 0, masteredCount: 0 };
-                return (
-                  <HierarchicalCard
-                    key={s.id}
-                    title={s.name}
-                    description={s.description || undefined}
-                    icon={<span className="text-lg">{subjectEmoji(s.name)}</span>}
-                    accent={cardAccent(s.id || s.name)}
-                    badge={<div className="flex flex-wrap gap-1">
-                      <span title={isSubjectAppropriateForChild(s, selectedChild).reason} className="text-[10px] px-2 py-0.5 bg-violet-50 text-violet-700 rounded-full font-bold">{getSubjectPlacementLabel(s)}</span>
-                    </div>}
-                    progress={isLibrary ? undefined : stats.progress}
-                    statusItems={isLibrary ? undefined : [
-                      { label: 'Scheduled', value: stats.scheduledCount, tone: 'scheduled', icon: <CalendarClock size={11} /> },
-                      { label: 'Progress', value: stats.inProgressCount, tone: 'inProgress', icon: <Clock3 size={11} /> },
-                      { label: 'Backlog', value: stats.backlogCount, tone: 'backlog', icon: <Archive size={11} /> },
-                      { label: 'Mastered', value: stats.masteredCount, tone: 'mastered', icon: <Trophy size={11} /> },
-                    ]}
-                    footerItems={[
-                      { label: 'Topics', value: stats.topicsCount, icon: <BookOpen size={12} /> },
-                      { label: 'Tasks', value: stats.tasksCount, icon: <BarChart3 size={12} /> },
-                    ]}
-                    onAssign={isLibrary ? () => handleEnroll(s as SubjectWithEnrollment) : undefined}
-                    assignLabel="Enroll"
-                    onEdit={tab === 'mine' ? () => { setSubjectModal({ open: true, editing: s }); } : undefined}
-                    onDelete={tab === 'mine' ? () => setConfirmDelete({ table: 'subjects', id: s.id, label: s.name }) : undefined}
-                    onClick={() => handleSelectSubject(s.id)}
-                  />
-                );
+                return <article key={s.id} className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm transition hover:border-violet-300 hover:shadow-md"><div className="flex items-start gap-3"><div className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl bg-violet-100 text-xl">{subjectEmoji(s.name)}</div><div className="min-w-0 flex-1"><h3 className="text-lg font-bold text-slate-950">{s.name}</h3><p className="mt-1 line-clamp-2 min-h-10 text-sm text-slate-500">{s.description || 'Add a short subject description.'}</p></div></div><div className="mt-4 flex flex-wrap gap-2 text-xs font-semibold text-slate-600"><span className="rounded-full bg-slate-100 px-2.5 py-1">{getSubjectPlacementLabel(s)}</span><span className="rounded-full bg-slate-100 px-2.5 py-1">{stats.topicsCount} topics</span><span className="rounded-full bg-slate-100 px-2.5 py-1">{stats.tasksCount} tasks</span>{s.estimated_weeks && <span className="rounded-full bg-slate-100 px-2.5 py-1">~{s.estimated_weeks} weeks</span>}</div>{!isLibrary && <div className="mt-4"><div className="flex justify-between text-xs font-semibold text-slate-600"><span>{stats.masteredCount} mastered · {stats.inProgressCount} active · {stats.scheduledCount} scheduled</span><span>{stats.progress}%</span></div><div className="mt-2 h-2 rounded-full bg-slate-100"><div className="h-2 rounded-full bg-violet-500" style={{ width: `${stats.progress}%` }} /></div></div>}<div className="mt-5 flex flex-wrap gap-2 border-t border-slate-100 pt-4"><button onClick={() => handleSelectSubject(s.id)} className="inline-flex items-center gap-1 rounded-lg bg-slate-900 px-3 py-2 text-xs font-bold text-white">{isLibrary ? 'Explore topics' : stats.tasksCount === 0 ? 'Build this subject' : 'Review topics'} <ArrowUpRight size={13} /></button>{isLibrary ? <button onClick={() => handleEnroll(s as SubjectWithEnrollment)} className="rounded-lg border border-violet-200 px-3 py-2 text-xs font-bold text-violet-700">Enroll</button> : <button onClick={() => setSubjectModal({ open: true, editing: s })} className="rounded-lg border border-slate-200 px-3 py-2 text-xs font-bold text-slate-600">Edit</button>}</div></article>;
               })}
             </div>
           )}
         </div>
       )}
 
+      {level === 1 && initialView === 'tasks' && <section className="space-y-4"><div className="flex flex-wrap items-center justify-between gap-2"><div><h2 className="text-xl font-bold text-slate-900">All tasks</h2><p className="text-sm text-slate-500">{taskSearchResults.length} tasks for {selectedChild?.name || 'this child'}</p></div><button onClick={() => router.push('/subjects')} className="rounded-xl border border-slate-200 bg-white px-4 py-2 text-sm font-bold text-slate-700">Browse subjects</button></div>{taskSearchResults.length ? <div className="grid gap-3 md:grid-cols-2">{taskSearchResults.map(task => <CurriculumTaskRow key={task.id} task={task} onOpen={() => setDetailTask(task)} onSchedule={!task.progress?.is_scheduled_this_week ? () => handleToggleSchedule(task) : undefined} />)}</div> : <EmptyState icon={Layers} title="No matching tasks" description="Try another search or browse a subject." />}</section>}
+
       {/* ═══════════════════════════════════════════════════════════
           LEVEL 2 — TOPICS GRID (subject selected)
          ═══════════════════════════════════════════════════════════ */}
       {level === 2 && selectedSubject && (
         <div className="space-y-3">
+          <div className="rounded-2xl border border-violet-100 bg-white p-5"><div className="flex items-start gap-3"><span className="text-2xl">{subjectEmoji(selectedSubject.name)}</span><div><h2 className="text-xl font-bold text-slate-900">{selectedSubject.name}</h2><p className="mt-1 text-sm text-slate-600">{selectedSubject.description || 'Add a description to explain what this subject covers.'}</p><p className="mt-2 text-xs font-semibold text-violet-700">{getSubjectPlacementLabel(selectedSubject)}{selectedSubject.estimated_weeks ? ` · About ${selectedSubject.estimated_weeks} weeks` : ''}</p></div></div></div>
           {/* Compact actions: breadcrumb carries subject context, keeping more topic cards above the fold. */}
           <div className="flex flex-wrap items-center justify-end gap-2">
               {tab === 'library' ? (
@@ -925,6 +963,7 @@ export function CurriculumPage({
          ═══════════════════════════════════════════════════════════ */}
       {level === 3 && selectedSubject && selectedTopic && (
         <div className="space-y-3">
+          <div className="rounded-2xl border border-violet-100 bg-white p-5"><h2 className="text-xl font-bold text-slate-900">{selectedTopic.title}</h2><p className="mt-1 text-sm text-slate-600">{selectedTopic.description || 'Explore the tasks in this topic.'}</p><div className="mt-3 flex flex-wrap gap-2 text-xs font-semibold text-slate-600"><span className="rounded-full bg-slate-100 px-3 py-1">{normalizeDifficulty(selectedTopic.difficulty_level)}</span>{selectedTopic.estimated_hours && <span className="rounded-full bg-slate-100 px-3 py-1">~{selectedTopic.estimated_hours} hours</span>}{selectedTopic.prerequisites?.length ? <span className="rounded-full bg-amber-50 px-3 py-1 text-amber-700">Prerequisites: {selectedTopic.prerequisites.join(', ')}</span> : null}</div>{!!selectedTopic.learning_objectives?.length && <p className="mt-3 text-sm text-slate-700"><strong>Goals:</strong> {selectedTopic.learning_objectives.join(' · ')}</p>}</div>
           {/* Compact task actions only; breadcrumb already carries topic context. */}
           <div className="flex flex-wrap items-center justify-end gap-2">
             <button
@@ -959,53 +998,8 @@ export function CurriculumPage({
             />
           ) : (
             <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-              {topicTasksWithProgress.map((task) => (
-                <div key={task.id} className="relative group">
-                  <TaskCard
-                    task={task}
-                    mode={tab === 'library' ? 'preview' : 'active'}
-                    onAssign={tab === 'library' && !task.progress ? () => handleAssignTask(task) : undefined}
-                    isAssigned={tab === 'library' ? Boolean(task.progress) : false}
-                    activityCount={activitiesMap[task.id]?.length ?? 0}
-                    isAssigning={assigningTaskId === task.id}
-                    onMarkPracticed={handleMarkPracticed}
-                    onUpdateStage={handleUpdateStage}
-                    onUpdateInterest={handleUpdateInterest}
-                    onToggleSchedule={handleToggleSchedule}
-                    onStart={handleStartAndOpen}
-                    onOpenActivities={(t) => router.push(`/tasks/${t.id}/activities`)}
-                    onArchive={handleArchive}
-                    onUnarchive={handleUnarchive}
-                    onDelete={() => setConfirmDelete({ table: 'tasks', id: task.id, label: task.name })}
-                    onOpenDetails={() => setTaskModal({ open: true, editing: task })}
-                    expandableContent={
-                      <div className="space-y-1.5">
-                        {(!activitiesMap[task.id] || activitiesMap[task.id].length === 0) ? (
-                          <p className="text-[11px] text-gray-400 text-center py-1">No activities yet.</p>
-                        ) : (
-                          <ul className="space-y-1">
-                            {activitiesMap[task.id].slice(0, 5).map((activity) => (
-                              <li
-                                key={activity.id}
-                                className="flex items-center gap-2 rounded-md bg-white/70 px-2 py-1 text-[11px] font-medium text-gray-600"
-                              >
-                                <Zap size={11} className="text-violet-400 flex-shrink-0" />
-                                <span className="truncate flex-1">{activity.name}</span>
-                                {activity.type && <span className="rounded bg-gray-100 px-1.5 text-[10px] text-gray-400">{activity.type}</span>}
-                              </li>
-                            ))}
-                            {activitiesMap[task.id].length > 5 && (
-                              <li className="text-center text-[10px] text-gray-400 pt-0.5">
-                                + {activitiesMap[task.id].length - 5} more activities
-                              </li>
-                            )}
-                          </ul>
-                        )}
-                      </div>
-                    }
-                  />
-                </div>
-              ))}
+              {visibleTasks.map((task) => <CurriculumTaskRow key={task.id} task={task} activityCount={activitiesMap[task.id]?.length ?? 0} onOpen={() => setDetailTask(task)} onAssign={tab === 'library' && !task.progress && assigningTaskId !== task.id ? () => handleAssignTask(task) : undefined} onSchedule={tab === 'mine' && !task.progress?.is_scheduled_this_week ? () => handleToggleSchedule(task) : undefined} />)}
+              {visibleTasks.length === 0 && <p className="rounded-xl bg-white p-6 text-sm text-slate-500 md:col-span-2">No tasks match this search or filter.</p>}
             </div>
           )}
         </div>
@@ -1017,6 +1011,20 @@ export function CurriculumPage({
       <CurriculumFormModal isOpen={subjectModal.open} onClose={() => setSubjectModal({ open: false })} title={subjectModal.editing ? 'Edit Subject' : 'Add Subject'} fields={SUBJECT_FIELDS} initialData={subjectModal.editing} onSubmit={handleSubjectSubmit} />
       <CurriculumFormModal isOpen={topicModal.open} onClose={() => setTopicModal({ open: false })} title={topicModal.editing ? 'Edit Topic' : 'Add Topic'} fields={TOPIC_FIELDS} initialData={topicModal.editing} onSubmit={handleTopicSubmit} />
       <CurriculumFormModal isOpen={taskModal.open} onClose={() => setTaskModal({ open: false })} title={taskModal.editing ? 'Edit Task' : 'Add Task'} fields={TASK_FIELDS} initialData={taskModal.editing} onSubmit={handleTaskSubmit} />
+      {currentDetailTask && <TaskDetailPanel
+        task={currentDetailTask}
+        activities={activitiesMap[currentDetailTask.id] ?? []}
+        onClose={() => setDetailTask(null)}
+        onEdit={tab === 'mine' ? () => { setTaskModal({ open: true, editing: (selectedTopicTasks.find(task => task.id === currentDetailTask.id) ?? allMyTasks.find(task => task.id === currentDetailTask.id) ?? currentDetailTask as unknown as DbTask) }); setDetailTask(null); } : undefined}
+        onOpenActivities={() => router.push(`/tasks/${currentDetailTask.id}/activities`)}
+        onPractice={currentDetailTask.progress && tab === 'mine' ? () => handleMarkPracticed(currentDetailTask) : undefined}
+        onStage={currentDetailTask.progress && tab === 'mine' ? stage => handleUpdateStage(currentDetailTask, stage) : undefined}
+        onInterest={currentDetailTask.progress && tab === 'mine' ? level => handleUpdateInterest(currentDetailTask, level) : undefined}
+        onSchedule={currentDetailTask.progress && tab === 'mine' ? () => handleToggleSchedule(currentDetailTask) : undefined}
+        onStart={currentDetailTask.progress && tab === 'mine' ? () => handleStartAndOpen(currentDetailTask) : undefined}
+        onArchive={tab === 'mine' ? () => { handleArchive(currentDetailTask.id); setDetailTask(null); } : undefined}
+        onDelete={tab === 'mine' ? () => { setConfirmDelete({ table: 'tasks', id: currentDetailTask.id, label: currentDetailTask.name }); setDetailTask(null); } : undefined}
+      />}
       <ConfirmModal isOpen={!!confirmDelete} onClose={() => setConfirmDelete(null)} onConfirm={handleConfirmDelete} title={`Delete ${confirmDelete?.label ?? ''}?`} message="This action cannot be undone." confirmLabel="Delete" danger />
 
       {pickerSubjectId && childId && (
